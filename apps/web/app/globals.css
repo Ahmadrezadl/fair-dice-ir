@@ -91,6 +91,7 @@ a:hover {
 
 img {
   max-width: 100%;
+  height: auto;
   display: block;
 }
 
@@ -286,7 +287,7 @@ html[dir='rtl'] .eyebrow {
   align-items: center;
   gap: 10px;
 }
-.menu-btn {
+.header-actions .menu-btn {
   display: none;
 }
 .mobile-nav {
@@ -300,7 +301,7 @@ html[dir='rtl'] .eyebrow {
   .header-actions .btn-cta {
     display: none;
   }
-  .menu-btn {
+  .header-actions .menu-btn {
     display: inline-flex;
   }
   .mobile-nav.open {
@@ -776,6 +777,20 @@ html[dir='rtl'] .flip-rtl {
 .tiles-compact .tile {
   padding: 10px 8px 10px;
   border-radius: 14px;
+}
+@media (max-width: 520px) {
+  .tiles-compact {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .tiles-compact .tile {
+    padding: 8px 4px;
+  }
+  .tiles-compact .tile .name {
+    font-size: 12px;
+    line-height: 1.25;
+    text-align: center;
+  }
 }
 .tiles-compact .tile .name {
   font-size: 13px;

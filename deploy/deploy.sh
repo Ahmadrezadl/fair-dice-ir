@@ -13,9 +13,13 @@ if [ ! -f apps/web/.env.local ]; then
   exit 1
 fi
 
-echo "==> fetching $BRANCH"
-git fetch --quiet origin "$BRANCH"
-git reset --hard "origin/$BRANCH"
+if [ "${SKIP_FETCH:-0}" != "1" ]; then
+  echo "==> fetching $BRANCH"
+  git fetch --quiet origin "$BRANCH"
+  git reset --hard "origin/$BRANCH"
+else
+  echo "==> SKIP_FETCH=1: deploying the current checkout ($(git rev-parse --short HEAD))"
+fi
 
 echo "==> installing dependencies"
 npm ci --no-audit --no-fund
