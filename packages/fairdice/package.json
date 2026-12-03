@@ -20,7 +20,7 @@
   "homepage": "https://fairdice.ir/docs",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Ahmadrezadl/fair-dice-ir.git",
+    "url": "git+https://github.com/Ahmadrezadl/fair-dice-ir.git",
     "directory": "packages/fairdice"
   },
   "license": "MIT",
