@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { decodeToken, logCount } from 'fairdice';
+import { decodeToken, logCount } from 'fairdice-ir';
 import { getDict } from '@/lib/locale';
 import { ProofReport } from '@/components/ProofReport';
 

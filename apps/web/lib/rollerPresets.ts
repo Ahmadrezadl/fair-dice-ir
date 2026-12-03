@@ -1,4 +1,4 @@
-import type { OpCode, OpParams } from 'fairdice';
+import type { OpCode, OpParams } from 'fairdice-ir';
 
 export type RollerKind = 'op' | 'customDice' | 'number' | 'pick';
 export interface RollerPreset {

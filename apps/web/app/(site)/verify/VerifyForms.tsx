@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck } from 'lucide-react';
-import { commitmentOf, computeDraw, extractToken, type OpCode, type OpParams } from 'fairdice';
+import { commitmentOf, computeDraw, extractToken, type OpCode, type OpParams } from 'fairdice-ir';
 import { useI18n } from '@/components/I18n';
 import { ResultView } from '@/components/Results';
 import { HashBox } from '@/components/Copy';

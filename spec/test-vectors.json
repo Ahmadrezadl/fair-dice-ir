@@ -1,6 +1,6 @@
 {
  "protocol": 1,
- "generatedBy": "fairdice-js 1.0.0",
+ "generatedBy": "fairdice-js 1.1.0",
  "stream": {
   "serverSeed": "0000000000000000000000000000000000000000000000000000000000000000",
   "clientSeed": "client",
@@ -23,6 +23,68 @@
   {
    "serverSeed": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
    "commitment": "ef884a460da0e7731fdbf2a097e21cda370403545360a365ecc9e38b2c387ab6"
+  }
+ ],
+ "mix": [
+  {
+   "playerSeeds": [
+    "alice-seed",
+    "bob-seed"
+   ],
+   "beacon": null,
+   "clientSeed": "mix:846ca7231f772f9d0686d35b05040b7ceba7f99dd78bf9fabf52e4f4ff2c8f59"
+  },
+  {
+   "playerSeeds": [
+    "bob-seed",
+    "alice-seed"
+   ],
+   "beacon": null,
+   "clientSeed": "mix:846ca7231f772f9d0686d35b05040b7ceba7f99dd78bf9fabf52e4f4ff2c8f59"
+  },
+  {
+   "playerSeeds": [
+    "only-one"
+   ],
+   "beacon": null,
+   "clientSeed": "mix:ce3284a9b7de7c12f0440c53d27a76c8db3ac20488cdf17045e293ba33f66424"
+  },
+  {
+   "playerSeeds": [
+    "x",
+    "x"
+   ],
+   "beacon": null,
+   "clientSeed": "mix:1bb1e926fb41f56746cc0291799135f1751df6fbcda0b548c6300a21cbc103db"
+  },
+  {
+   "playerSeeds": [
+    "سلام 🎲",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "0"
+   ],
+   "beacon": null,
+   "clientSeed": "mix:1193228ed6254084f7a58a4f503dd9bbfacde073c62cdf295569048d1af891b8"
+  },
+  {
+   "playerSeeds": [],
+   "beacon": [
+    29937700,
+    "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+   ],
+   "clientSeed": "mix:aed0f17f16774e19c562c15a274b7071e196f675d4a78f0d2337e6c4f36326d9"
+  },
+  {
+   "playerSeeds": [
+    "p1",
+    "p2",
+    "p3"
+   ],
+   "beacon": [
+    29937700,
+    "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+   ],
+   "clientSeed": "mix:8269ee2da1f6484efe8776fe6e8b9cef05996aa11c7be2b15a520ff8963a4e91"
   }
  ],
  "draws": [
@@ -9704,6 +9766,80 @@
     [
      4,
      2
+    ]
+   ]
+  },
+  {
+   "token": "eyJ2IjoxLCJzIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImMiOiJtaXg6ODI2OWVlMmRhMWY2NDg0ZWZlODc3NmZlNmU4YjljZWYwNTk5NmFhMTFjN2JlMmIxNWE1MjBmZjg5NjNhNGU5MSIsIm4iOjAsIm8iOltbImQiLFs2LDVdLDZdXSwiZyI6IllhdHp5IiwidCI6MTc2NDcyMDAwMCwicCI6WyJwMSIsInAyIiwicDMiXSwiYiI6WzI5OTM3NzAwLCI1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlIl19",
+   "proof": {
+    "v": 1,
+    "s": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "c": "mix:8269ee2da1f6484efe8776fe6e8b9cef05996aa11c7be2b15a520ff8963a4e91",
+    "n": 0,
+    "o": [
+     [
+      "d",
+      [
+       6,
+       5
+      ],
+      6
+     ]
+    ],
+    "g": "Yatzy",
+    "t": 1764720000,
+    "p": [
+     "p1",
+     "p2",
+     "p3"
+    ],
+    "b": [
+     29937700,
+     "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+    ]
+   },
+   "results": [
+    [
+     6,
+     2,
+     5,
+     4,
+     4
+    ],
+    [
+     6,
+     3,
+     6,
+     5,
+     5
+    ],
+    [
+     6,
+     3,
+     6,
+     2,
+     1
+    ],
+    [
+     6,
+     1,
+     5,
+     3,
+     5
+    ],
+    [
+     6,
+     1,
+     4,
+     4,
+     1
+    ],
+    [
+     2,
+     6,
+     5,
+     5,
+     1
     ]
    ]
   }

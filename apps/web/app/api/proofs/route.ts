@@ -1,4 +1,4 @@
-import { decodeToken, logCount } from 'fairdice';
+import { decodeToken, logCount } from 'fairdice-ir';
 import { q } from '@/lib/db';
 import { body, fail, json, limited } from '@/lib/http';
 import { shortId } from '@/lib/ids';

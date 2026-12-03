@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS draws (
   result        jsonb,
   completed_at  timestamptz
 );
+-- v1.1: version 2 draws use client seed "draw:<entries_hash>" and sorted entries.
+ALTER TABLE draws ADD COLUMN IF NOT EXISTS version smallint NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS draws_listed_idx ON draws (created_at DESC) WHERE listed;
 CREATE INDEX IF NOT EXISTS draws_pending_idx ON draws (beacon_round) WHERE result IS NULL;
 
@@ -91,6 +93,12 @@ CREATE TABLE IF NOT EXISTS room_epochs (
   token       text,
   PRIMARY KEY (room_id, epoch)
 );
+
+-- v1.1: each epoch's commitment is timestamped first, then the first beacon round after it is mixed
+-- into the client seed. Rolls wait until that round is published ("sealing").
+ALTER TABLE room_epochs ADD COLUMN IF NOT EXISTS committed_at timestamptz;
+ALTER TABLE room_epochs ADD COLUMN IF NOT EXISTS beacon_round bigint;
+ALTER TABLE room_epochs ADD COLUMN IF NOT EXISTS beacon_output text;
 
 CREATE TABLE IF NOT EXISTS room_events (
   id         bigserial PRIMARY KEY,

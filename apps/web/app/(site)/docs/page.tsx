@@ -12,7 +12,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const NAV: [string, [string, string][]][] = [
   ['Start', [['install', 'Install'], ['quickstart', 'Quick start'], ['concepts', 'How a session works']]],
-  ['SDK', [['options', 'Options'], ['methods', 'Methods'], ['ops', 'Draw types'], ['decks', 'Decks & cards'], ['persist', 'Persistence'], ['online', 'Optional online helpers']]],
+  ['SDK', [['options', 'Options'], ['methods', 'Methods'], ['player', 'Player apps'], ['ops', 'Draw types'], ['decks', 'Decks & cards'], ['persist', 'Persistence'], ['online', 'Optional online helpers']]],
   ['Recipes', [['backgammon', 'Backgammon'], ['yatzy', 'Yatzy & dice games'], ['cards', 'Hokm, poker & cards'], ['lottery', 'Lotteries & giveaways'], ['scratch', 'Scratch cards'], ['loot', 'Loot boxes'], ['mapseed', 'Map seeds'], ['client', 'Verifying in the game client']]],
   ['Reference', [['trust', 'Trust model'], ['api', 'HTTP API'], ['protocol', 'Protocol spec'], ['embed', 'Embeds']]],
 ];
@@ -41,7 +41,8 @@ export default async function DocsPage() {
             {locale === 'fa' && (
               <div className="callout turq" dir="rtl" lang="fa" style={{ textAlign: 'right', marginTop: 0 }}>
                 مستندات فنی به زبان انگلیسی است تا با کد و نام توابع یکسان باشد. خلاصه: SDK را نصب کنید، پیش از بازی <code className="inline">commitment</code> را
-                به بازیکن‌ها نشان دهید، مثل همیشه تاس بریزید و پایان بازی لینک <code className="inline">fd.url()</code> را بفرستید. برای قرعه‌کشی از صفحه{' '}
+                بی‌صدا به اپ بازیکن‌ها بفرستید (<code className="inline">FairDicePlayer</code> سید بازیکن را برمی‌گرداند)، مثل همیشه تاس بریزید و پایان بازی لینک{' '}
+                <code className="inline">fd.url()</code> را بفرستید؛ اپ خودش آن را بررسی می‌کند و فقط نشان «تأیید شد» را نشان می‌دهد. برای قرعه‌کشی از صفحه{' '}
                 <Link href="/draws">قرعه‌کشی</Link> یا API استفاده کنید.
               </div>
             )}
@@ -55,9 +56,17 @@ export default async function DocsPage() {
             </p>
             <CodeTabs
               snippets={[
-                { label: 'npm', lang: 'bash', code: 'npm install https://fairdice.ir/sdk/fairdice-latest.tgz\n# or load it in a browser:\n# <script type="module"> import { FairDice } from "https://fairdice.ir/sdk/fairdice.mjs" </script>' },
-                { label: '.NET', lang: 'bash', code: '# single file, no NuGet dependencies, .NET 8+\ncurl -O https://fairdice.ir/sdk/FairDice.cs\n# add it to your project (namespace FairDiceIR)' },
-                { label: 'Python', lang: 'bash', code: '# single file, standard library only, Python 3.8+\ncurl -O https://fairdice.ir/sdk/fairdice.py' },
+                {
+                  label: 'npm',
+                  lang: 'bash',
+                  code: 'npm install fairdice-ir\n# or straight from fairdice.ir: npm install https://fairdice.ir/sdk/fairdice-latest.tgz\n# or in a browser: <script type="module"> import { FairDice } from "https://fairdice.ir/sdk/fairdice.mjs" </script>',
+                },
+                {
+                  label: '.NET / Unity',
+                  lang: 'bash',
+                  code: 'dotnet add package FairDice\n# .NET Standard 2.0 (Unity, .NET Framework 4.6.1+) and .NET 8, namespace FairDiceIR\n# or a single file: curl -O https://fairdice.ir/sdk/FairDice.cs',
+                },
+                { label: 'Python', lang: 'bash', code: 'pip install fairdice\n# or a single file, standard library only, Python 3.8+: curl -O https://fairdice.ir/sdk/fairdice.py' },
               ]}
             />
             <p className="small">
@@ -67,7 +76,10 @@ export default async function DocsPage() {
             </p>
 
             <h2 id="quickstart">Quick start</h2>
-            <p>The whole integration is three moments: create the dice and publish the commitment, roll during the game, publish the proof link at the end.</p>
+            <p>
+              The whole integration is three moments. At match start the server sends the commitment to the players&apos; apps, which answer with a seed of their own (players
+              never see either). During the match the server rolls offline. At the end it sends the proof link, the apps check it and show a &quot;verified&quot; badge.
+            </p>
             <CodeTabs snippets={quickStart} />
 
             <h2 id="concepts">How a session works</h2>
@@ -76,13 +88,14 @@ export default async function DocsPage() {
                 <b>Server seed.</b> <code className="inline">new FairDice()</code> generates 32 secure random bytes (64 hex characters). It stays secret until the end.
               </li>
               <li>
-                <b>Commitment.</b> <code className="inline">fd.commitment = SHA-256(serverSeed)</code>. Show it to the players before the game (lobby, first screen, chat). It locks the
-                seed: a different seed would have a different hash.
+                <b>Commitment.</b> <code className="inline">fd.commitment = SHA-256(serverSeed)</code>. Send it to the players&apos; apps at match start, in the background. It locks
+                the seed: a different seed would have a different hash. Players do not need to see it; <code className="inline">FairDicePlayer</code> keeps it for them.
               </li>
               <li>
-                <b>Client seed.</b> Extra entropy the operator does not control: each player&apos;s seed (<code className="inline">fd.setPlayerSeeds([...])</code>) or a future beacon
-                value (<code className="inline">await fd.useBeacon()</code>). It must be fixed <i>after</i> the commitment is shown and <i>before</i> the first draw; the SDK enforces the
-                latter.
+                <b>Player seeds.</b> Each app answers the commitment with a random seed (<code className="inline">player.join(commitment)</code>) and the server adds it with{' '}
+                <code className="inline">fd.addPlayerSeed(seed)</code>. Because the seeds arrive after the server seed is locked, the server cannot search for a lucky seed. Without
+                player apps (tournaments, scheduled events) <code className="inline">await fd.useBeacon()</code> mixes in the first public beacon round after the commitment&apos;s
+                timestamp instead. All of this must happen before the first draw; the SDK enforces it.
               </li>
               <li>
                 <b>Draws.</b> Draw number <i>k</i> uses nonce <code className="inline">firstNonce + k</code>. Its bytes are{' '}
@@ -164,7 +177,9 @@ export default async function DocsPage() {
                     ['roulette("eu" | "us")', '-', 'roulette(variant)', '0-36 or "00"'],
                     ['bytes(length)', 'Bytes(length)', 'bytes(length)', 'hex string'],
                     ['draw(code, params)', 'Draw(code, params)', 'draw(code, params)', 'any op (see Draw types)'],
-                    ['setClientSeed(s) / setPlayerSeeds([...])', 'SetClientSeed / SetPlayerSeeds', 'set_client_seed / set_player_seeds', 'only before the first draw'],
+                    ['addPlayerSeed(s) / setPlayerSeeds([...])', 'AddPlayerSeed / SetPlayerSeeds', 'add_player_seed / set_player_seeds', 'mix in player seeds (before the first draw)'],
+                    ['await useBeacon()', 'await UseBeaconAsync()', 'use_beacon()', 'mix in the next beacon round (before the first draw)'],
+                    ['setClientSeed(s)', 'SetClientSeed(s)', 'set_client_seed(s)', 'plain client seed (not listed in the proof)'],
                     ['commitment, count, nonce, history', 'Commitment, Count, Nonce, History', 'commitment, count, nonce, history', 'session state'],
                     ['state() / FairDice.restore(state)', 'StateJson() / Restore(json)', 'state()', 'persist & resume (contains the secret!)'],
                     ['url() / token() / reveal()', 'Url() / Token() / Reveal()', 'url() / token() / reveal()', 'proof link; ends the session'],
@@ -181,6 +196,58 @@ export default async function DocsPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            <h2 id="player">Player apps (FairDicePlayer)</h2>
+            <p>
+              <code className="inline">FairDicePlayer</code> is the player&apos;s side of a match. It runs in the game app (browser, React Native, Unity, a desktop client), never
+              on the server, and does the cryptography so the player does not have to:
+            </p>
+            <CodeTabs
+              snippets={[
+                {
+                  label: 'JavaScript',
+                  lang: 'js',
+                  code: `import { FairDicePlayer } from 'fairdice-ir';
+
+const me = new FairDicePlayer();
+socket.on('match-start', ({ fairdice }) => socket.emit('seed', me.join(fairdice)));  // silent
+socket.on('rolled', ({ dice }) => me.saw(dice));                                      // optional
+socket.on('match-end', ({ proof }) => {
+  const check = me.check(proof, { complete: true });   // offline, a few milliseconds
+  showBadge(check.ok ? 'Fair dice, verified' : 'Could not verify', check.url);
+});`,
+                },
+                {
+                  label: 'C# / Unity',
+                  lang: 'csharp',
+                  code: `var me = new FairDicePlayer();
+SendToServer(me.Join(commitmentFromServer));   // at match start, silent
+me.Saw(roll);                                  // optional, every result the game showed
+var check = me.Check(proofUrl, complete: true);
+ShowBadge(check.Ok ? "Fair dice, verified" : "Could not verify", check.Url);`,
+                },
+                {
+                  label: 'Python',
+                  lang: 'python',
+                  code: `me = FairDicePlayer()
+send_to_server(me.join(commitment_from_server))
+me.saw(roll)
+check = me.check(proof_url, complete=True)
+show_badge("Fair dice, verified" if check["ok"] else "Could not verify", check["url"])`,
+                },
+              ]}
+            />
+            <p>
+              <code className="inline">check()</code> confirms that the revealed server seed matches the commitment received before the match, that this player&apos;s seed was
+              mixed into the dice, and (with <code className="inline">saw()</code>) that the game showed exactly the results in the proof. With{' '}
+              <code className="inline">complete: true</code> it also fails if the proof contains draws the game never showed. Problems come back as readable strings in{' '}
+              <code className="inline">check.problems</code>. Persist a player across app restarts with <code className="inline">toJSON()</code> /{' '}
+              <code className="inline">FairDicePlayer.restore()</code>; use a new one per match.
+            </p>
+            <div className="callout">
+              The badge is the whole player experience. Link it to <code className="inline">check.url</code> so curious players (and streamers, and regulators) can open the
+              full report.
             </div>
 
             <h2 id="ops">Draw types</h2>
@@ -264,13 +331,13 @@ const fd = FairDice.restore(JSON.parse(await redis.get(\`match:\${id}:dice\`)), 
               lang="js"
               code={`const fd = new FairDice({ dice: '2d6', game: 'Backgammon' });
 await fd.register();      // timestamp the commitment on fairdice.ir (notary)
-await fd.useBeacon();     // client seed = next public beacon value -> no seed grinding possible
+await fd.useBeacon();     // mix in the first beacon round after that timestamp (waits up to ~1 min)
 // ... play ...
 const link = await fd.shortUrl();   // reveal + https://fairdice.ir/p/Ab3xY9k2`}
             />
             <p>
-              With <code className="inline">register()</code> followed by <code className="inline">useBeacon()</code> the verification page proves that the server seed was fixed
-              before the client seed existed, without the players typing anything.
+              <code className="inline">useBeacon()</code> registers the commitment first, then waits for the next beacon round, so the verification page can prove that the
+              server seed was fixed before the beacon value existed. It combines with player seeds: call it after adding them.
             </p>
 
             <h2 id="backgammon">Recipe: backgammon</h2>
@@ -278,11 +345,10 @@ const link = await fd.shortUrl();   // reveal + https://fairdice.ir/p/Ab3xY9k2`}
               lang="js"
               code={`// one FairDice per match: two dice per roll
 const dice = FairDice.backgammon({ meta: { match: match.id } });
-match.send('commitment', dice.commitment);          // show it in the lobby
+match.send('fairdice', dice.commitment);             // the apps keep it, players do not see it
 
-// both clients send a random seed when the match starts
-const seeds = await match.collect('seed');           // e.g. crypto.randomUUID() on each client
-dice.setPlayerSeeds(seeds);
+// each app answers with FairDicePlayer.join(commitment)
+for (const seed of await match.collect('seed')) dice.addPlayerSeed(seed);
 
 on('roll', (player) => {
   const [a, b] = dice.roll();                         // [6, 6] = doubles, move four times
@@ -343,9 +409,11 @@ hands.forEach((h, seat) => send(seat, h));   // each player only sees their own 
               <code className="inline">&quot;rangeStart&quot;: 1, &quot;rangeEnd&quot;: 250000</code>.
             </p>
             <p>
-              How a draw is computed (anyone can redo it): <code className="inline">entriesHash = SHA-256(entries joined by &quot;\n&quot;)</code>, then a FairDice draw with
-              serverSeed = beacon output of the round, clientSeed = <code className="inline">draw:&lt;id&gt;:&lt;entriesHash&gt;</code>, nonce 0, op{' '}
-              <code className="inline">p [n, k, offset]</code>.
+              How a draw is computed (anyone can redo it): the entries are sorted by Unicode code point,{' '}
+              <code className="inline">entriesHash = SHA-256(sorted entries joined by &quot;\n&quot;)</code>, then a FairDice draw with serverSeed = beacon output of the round,
+              clientSeed = <code className="inline">draw:&lt;entriesHash&gt;</code>, nonce 0, op <code className="inline">p [n, k, offset]</code>. Neither the draw id nor the
+              order of the list affects the winners, so creating the same draw twice cannot produce a second result. (Draws created before v1.1 used{' '}
+              <code className="inline">draw:&lt;id&gt;:&lt;entriesHash&gt;</code> and the list as entered; their pages say so.)
             </p>
 
             <h2 id="scratch">Recipe: scratch cards & instant wins</h2>
@@ -379,13 +447,17 @@ const mapSeed = fd.bytes(32);        // feed it to your terrain generator
             />
 
             <h2 id="client">Verifying in the game client</h2>
-            <p>The same library runs in browsers and JS game engines, so the client can verify the proof itself instead of trusting a web page:</p>
+            <p>
+              Use <a href="#player">FairDicePlayer</a> in the app. For anything custom, the lower-level <code className="inline">verify()</code> returns every recomputed draw:
+            </p>
             <Code
               lang="js"
               code={`import { verify } from 'https://fairdice.ir/sdk/fairdice.mjs';
-const v = verify(proofUrl, { expectedCommitment: commitmentShownAtStart });
-if (!v.commitmentMatches) alert('This proof does not belong to your match!');
-const rolls = v.draws.map((d) => d.result);   // compare with what you saw`}
+const v = verify(proofUrl, { expectedCommitment: commitmentReceivedAtStart });
+if (!v.commitmentMatches) throw new Error('This proof does not belong to your match');
+v.playerSeeds;                                 // seeds mixed into the dice
+v.beacon;                                      // { round, output } or null
+const rolls = v.draws.map((d) => d.result);`}
             />
 
             <h2 id="trust">Trust model</h2>
@@ -395,18 +467,25 @@ const rolls = v.draws.map((d) => d.result);   // compare with what you saw`}
                 consecutive and the count is in the proof).
               </li>
               <li>
-                <b>Requires:</b> players see the commitment before the client seed is fixed. Player seeds or a future beacon round make seed grinding impossible; a commitment
-                registered on the notary makes the timing provable later.
+                <b>Proven with player seeds or a beacon round:</b> the operator could not choose the results, because they depend on input that did not exist when the server
+                seed was locked. Each FairDicePlayer checks that its own seed is in the proof, so the server cannot drop or swap it. A proof without either is marked on the
+                verification page.
               </li>
               <li>
                 <b>Not proven:</b> that the game applied the results correctly (e.g. moved the right checker). Log your game moves next to the draw count if you need that.
               </li>
               <li>
-                <b>Rooms</b> are fair between the people at the table: fairdice.ir holds the seed and anyone can reveal it at any time.
+                <b>Not prevented:</b> once the seeds are mixed, the server can compute upcoming results. Players cannot (they never see the server seed until the end), but an
+                operator could leak them to a favoured player. Keep the server seed out of logs and client builds; the proof shows every draw, so hidden extra draws are
+                caught by <code className="inline">check(proof, {'{'} complete: true {'}'})</code>.
               </li>
               <li>
-                <b>Beacon:</b> values are fixed one year ahead by a hash chain and mixed with drand (League of Entropy) at publication time, so neither fairdice.ir nor
-                an operator can predict or choose them.
+                <b>Rooms:</b> fairdice.ir creates each seed, timestamps its commitment and then mixes in the next beacon round (rolls wait a few seconds for it), so nobody
+                at the table, and not fairdice.ir, could pick the dice. Anyone can reveal the seed at any time.
+              </li>
+              <li>
+                <b>Beacon:</b> every value is fixed by a hash chain announced a week ahead and mixed with drand (League of Entropy) at publication time; rounds are never
+                published without drand. Neither fairdice.ir nor an operator can predict or choose them.
               </li>
             </ul>
 
@@ -429,12 +508,12 @@ const rolls = v.draws.map((d) => d.result);   // compare with what you saw`}
                     ['GET /api/beacon/latest', 'Latest beacon round.'],
                     ['GET /api/beacon/<round>', 'A specific round (round r is due at unix time r*60).'],
                     ['GET /api/beacon?before=&limit=', 'Recent rounds.'],
-                    ['GET /api/beacon/info', 'Public key, chain anchors, formulas.'],
+                    ['GET /api/beacon/info', 'Public key, formulas, and every hash chain with its anchor, round range and announcedAt.'],
                     ['POST /api/draws', 'Create a public draw (see Lotteries).'],
                     ['GET /api/draws/<id>', 'Draw state, entries and winners.'],
                     ['POST /api/rooms {name, preset}', 'Create a dice room.'],
                     ['GET /api/rooms/<id>?after=<eventId>', 'Room state and new events (poll ~1/s).'],
-                    ['POST /api/rooms/<id>/roll {actor, preset | dice | range | pick}', 'Roll in a room.'],
+                    ['POST /api/rooms/<id>/roll {actor, preset | dice | range | pick}', 'Roll in a room. 409 {sealing, readyAt} while a new seed waits for its beacon round (a few seconds).'],
                     ['POST /api/rooms/<id>/reveal {actor}', 'Reveal the room seed and start a new one.'],
                   ].map(([a, b]) => (
                     <tr key={a}>
@@ -490,9 +569,20 @@ result = a[0 .. k-1]        // shuffle(deck) = deck[a[0]], deck[a[1]], ...`}
   o: [[code, params, times], ...],   // run-length encoded op log, in order
   g: "Backgammon",      // optional label
   m: { match: "m-1842" },  // optional metadata (not verified)
-  t: 1764720000         // optional unix seconds
+  t: 1764720000,        // optional unix seconds
+  p: ["seed-alice", "seed-bob"],   // optional player seeds (1-64, each 1-256 chars)
+  b: [29937700, "5e5e..."]         // optional beacon round [round, 64-hex output]
 })))
 draw k (0-based, in log order) uses nonce = n + k`}
+            />
+            <h3>Mixed client seed</h3>
+            <Code
+              lang="js"
+              code={`// required when the proof has p or b: c must equal
+c = "mix:" + hex(SHA-256("fairdice-mix-v1|"
+      + sort(p.map((seed) => hex(SHA-256(UTF8(seed))))).join(",")   // sorted, so the order players joined does not matter
+      + "|" + (b ? b[0] + ":" + b[1] : "")))
+// a verifier rejects the proof if it does not; the beacon round must also be due after the commitment's notary timestamp`}
             />
             <h3>Beacon</h3>
             <Code
@@ -501,9 +591,12 @@ draw k (0-based, in log order) uses nonce = n + k`}
 chainValue[r] = H^(L - (r - startRound + 1))(secret),  H(x) = hex(SHA-256(UTF8(x)))
 SHA-256(chainValue[r]) == chainValue[r - 1]   and   SHA-256(chainValue[startRound]) == anchor
 drandRound    = floor((r*60 - 1595431050) / 30) + 1      // drand mainnet, 30 s period
-output        = hex(SHA-256("fairdice-beacon-v1|" + r + "|" + chainValue + "|" + (drandRandomness || "none")))
+output        = hex(SHA-256("fairdice-beacon-v1|" + r + "|" + chainValue + "|" + drandRandomness))
 signature     = Ed25519("fairdice-beacon-v1|" + r + "|" + output)     // key: /api/beacon/info
-beacon client seed for games: "fdb:" + r + ":" + output`}
+// chains are announced (anchor + announcedAt in /api/beacon/info) about a week ahead and never overlap;
+// a round is fixed in advance only if its chain was announced before r * 60.
+// Rounds before v1.1 may use "none" when drand was unreachable; do not rely on them.
+// Games mix a round in with b: [r, output] (see Mixed client seed). Legacy proofs used c = "fdb:" + r + ":" + output.`}
             />
 
             <h2 id="embed">Embeds</h2>

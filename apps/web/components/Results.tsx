@@ -1,5 +1,5 @@
 'use client';
-import type { DealResult, Item, OpCode, OpParams } from 'fairdice';
+import type { DealResult, Item, OpCode, OpParams } from 'fairdice-ir';
 import { useI18n } from './I18n';
 
 const PIPS: Record<number, number[]> = {

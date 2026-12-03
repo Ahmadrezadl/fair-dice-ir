@@ -175,9 +175,154 @@ test('restore() continues a persisted session identically', () => {
 test('client seed is locked after the first draw', () => {
   const fd = new F.FairDice();
   fd.setPlayerSeeds(['b-seed', 'a-seed']);
-  assert.equal(fd.clientSeed, 'a-seed|b-seed');
+  assert.equal(fd.clientSeed, F.mixClientSeed(['a-seed', 'b-seed']));
   fd.dice();
   assert.throws(() => fd.setClientSeed('late'), /before the first draw/);
+  assert.throws(() => fd.addPlayerSeed('late'), /before the first draw/);
+});
+
+test('mixClientSeed: spec formula, order-independent, every seed counts', () => {
+  const sha = (x) => createHash('sha256').update(x, 'utf8').digest('hex');
+  const seeds = ['alice-seed', 'bob-seed'];
+  const hashes = seeds.map(sha).sort();
+  assert.equal(F.mixClientSeed(seeds), 'mix:' + sha(`fairdice-mix-v1|${hashes.join(',')}|`));
+  assert.equal(F.mixClientSeed(['bob-seed', 'alice-seed']), F.mixClientSeed(seeds));
+  const b = [42, 'cd'.repeat(32)];
+  assert.equal(F.mixClientSeed(seeds, b), 'mix:' + sha(`fairdice-mix-v1|${hashes.join(',')}|42:${'cd'.repeat(32)}`));
+  assert.equal(F.mixClientSeed([], b), 'mix:' + sha(`fairdice-mix-v1||42:${'cd'.repeat(32)}`));
+  // the old truncation attack: a 256-char seed that sorts first must not erase the others
+  const long = '0'.repeat(256);
+  assert.notEqual(F.mixClientSeed([long, 'honest']), F.mixClientSeed([long]));
+  assert.notEqual(F.mixClientSeed(['x', 'x']), F.mixClientSeed(['x']));
+  assert.throws(() => F.mixClientSeed(Array.from({ length: 65 }, (_, i) => `s${i}`)), /At most/);
+  assert.throws(() => F.mixClientSeed([''])); 
+  assert.throws(() => F.mixClientSeed(['a'], [1, 'zz']));
+});
+
+test('player seeds and beacon travel in the proof and are checked', () => {
+  const b = [29937700, 'ef'.repeat(32)];
+  const fd = new F.FairDice({ dice: '2d6', beacon: b });
+  fd.addPlayerSeed('p1').addPlayerSeed('p2');
+  for (let i = 0; i < 5; i++) fd.roll();
+  const state = fd.state();
+  assert.deepEqual(state.p, ['p1', 'p2']);
+  assert.deepEqual(state.b, b);
+  assert.equal(state.c, F.mixClientSeed(['p1', 'p2'], b));
+  const v = F.verify(F.encodeToken(state));
+  assert.deepEqual(v.playerSeeds, ['p1', 'p2']);
+  assert.deepEqual(v.beacon, { round: b[0], output: b[1] });
+  // restore keeps the inputs
+  const r = F.FairDice.restore(state, { dice: '2d6' });
+  assert.deepEqual(r.playerSeeds, ['p1', 'p2']);
+  assert.deepEqual(fd.roll(), r.roll());
+  // tampering with the listed seeds (to claim someone was included) is rejected
+  assert.throws(() => F.validateProof({ ...state, p: ['p1', 'p3'] }), /does not match/);
+  assert.throws(() => F.validateProof({ ...state, b: [b[0] + 1, b[1]] }), /does not match/);
+  assert.throws(() => new F.FairDice({ clientSeed: 'other', playerSeeds: ['p1'] }), /does not match/);
+  // setClientSeed drops mixed inputs
+  const plain = new F.FairDice().addPlayerSeed('x').setClientSeed('raw');
+  assert.equal(plain.state().p, undefined);
+});
+
+test('FairDicePlayer: silent handshake and automatic check', () => {
+  const server = F.FairDice.backgammon();
+  const alice = new F.FairDicePlayer();
+  const bob = new F.FairDicePlayer();
+  server.addPlayerSeed(alice.join(server.commitment));
+  server.addPlayerSeed(bob.join(server.commitment));
+  for (let i = 0; i < 20; i++) {
+    const r = server.roll();
+    alice.saw(r);
+    bob.saw(r);
+  }
+  const url = server.url();
+  const a = alice.check(url, { complete: true });
+  assert.equal(a.ok, true, a.problems.join('; '));
+  assert.equal(a.url, url);
+  assert.equal(bob.check(url).ok, true);
+  // persisted player state survives an app restart
+  assert.equal(F.FairDicePlayer.restore(JSON.parse(JSON.stringify(alice))).check(url, { complete: true }).ok, true);
+  assert.throws(() => alice.join('ab'.repeat(32)), /another match/);
+  assert.throws(() => new F.FairDicePlayer().join('nope'), /64 hex/);
+});
+
+test('FairDicePlayer catches a swapped seed, a dropped seed and hidden draws', () => {
+  // server swapped its seed after the handshake
+  const shown = F.FairDice.backgammon();
+  const real = F.FairDice.backgammon();
+  const p1 = new F.FairDicePlayer();
+  real.addPlayerSeed(p1.join(shown.commitment));
+  real.roll();
+  let c = p1.check(real.url());
+  assert.equal(c.ok, false);
+  assert.equal(c.commitmentOk, false);
+
+  // server left this player's seed out
+  const s2 = F.FairDice.backgammon();
+  const p2 = new F.FairDicePlayer();
+  p2.join(s2.commitment);
+  s2.addPlayerSeed('server-made-seed');
+  s2.roll();
+  c = p2.check(s2.url());
+  assert.equal(c.seedIncluded, false);
+  assert.equal(c.ok, false);
+
+  // server burned a hidden draw to skip a roll
+  const s3 = F.FairDice.backgammon();
+  const p3 = new F.FairDicePlayer();
+  s3.addPlayerSeed(p3.join(s3.commitment));
+  p3.saw(s3.roll());
+  s3.coin(); // never shown
+  p3.saw(s3.roll());
+  c = p3.check(s3.url(), { complete: true });
+  assert.equal(c.ok, false);
+  assert.equal(c.drawsOk, false);
+
+  // game displayed a different roll than the proof
+  const s4 = F.FairDice.backgammon();
+  const p4 = new F.FairDicePlayer();
+  s4.addPlayerSeed(p4.join(s4.commitment));
+  s4.roll();
+  p4.saw([6, 6]);
+  const real4 = s4.history[0].result;
+  c = p4.check(s4.url());
+  assert.equal(c.drawsOk, JSON.stringify(real4) === '[6,6]');
+
+  assert.equal(new F.FairDicePlayer().check('garbage!!').ok, false);
+});
+
+test('useBeacon waits for the first round after registration', async () => {
+  const realFetch = globalThis.fetch;
+  const registeredAt = '2020-01-01T00:00:30.000Z';
+  const target = Math.floor(Date.parse(registeredAt) / 60000) + 1;
+  const output = '12'.repeat(32);
+  let beaconCalls = 0;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+    if (u.endsWith('/api/commitments')) {
+      const { hash } = JSON.parse(init.body);
+      return reply(201, { hash, label: null, registeredAt, signature: 'aa', url: '' });
+    }
+    if (u.endsWith(`/api/beacon/${target}`)) {
+      beaconCalls++;
+      return beaconCalls === 1 ? reply(404, { error: 'Round not published yet' }) : reply(200, { round: target, time: '', output, chainValue: '', drandRound: 1, drandRandomness: 'x', signature: '' });
+    }
+    return reply(500, { error: 'unexpected ' + u });
+  };
+  try {
+    const fd = new F.FairDice({ dice: '2d6' }).addPlayerSeed('p');
+    const b = await F.waitForBeacon(target, { pollMs: 5, timeoutMs: 2000 }).catch((e) => e);
+    assert.equal(b.round, target);
+    beaconCalls = 1; // next call succeeds immediately
+    const got = await fd.useBeacon();
+    assert.equal(got.round, target);
+    assert.equal(fd.clientSeed, F.mixClientSeed(['p'], [target, output]));
+    assert.deepEqual(fd.state().b, [target, output]);
+    await assert.rejects(new F.FairDice().useBeacon(target - 5), /not after the commitment/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('validation rejects malformed or abusive proofs', () => {
@@ -208,4 +353,5 @@ test('matches the published cross-language test vectors', () => {
   }
   for (const c of vec.commitments) assert.equal(F.commitmentOf(c.serverSeed), c.commitment);
   for (const t of vec.tokens) assert.deepEqual(F.verify(t.token).draws.map((d) => d.result), t.results);
+  for (const m of vec.mix ?? []) assert.equal(F.mixClientSeed(m.playerSeeds, m.beacon), m.clientSeed);
 });

@@ -25,6 +25,24 @@ function Countdown({ to }: { to: string }) {
   return <div className="countdown">{d > 0 ? `${d}d ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`}</div>;
 }
 
+/** "2 d 3 h", "14 min 5 s" - the two largest units. */
+function duration(ms: number, u: { d: string; h: string; m: string; s: string }) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const parts: [number, string][] = [
+    [Math.floor(s / 86400), u.d],
+    [Math.floor((s % 86400) / 3600), u.h],
+    [Math.floor((s % 3600) / 60), u.m],
+    [s % 60, u.s],
+  ];
+  const first = parts.findIndex(([v]) => v > 0);
+  if (first < 0) return `0 ${u.s}`;
+  return parts
+    .slice(first, first + 2)
+    .filter(([v]) => v > 0)
+    .map(([v, unit]) => `${v} ${unit}`)
+    .join(' ');
+}
+
 export function DrawView({ initial }: { initial: DrawDTO }) {
   const { t, locale } = useI18n();
   const [d, setD] = useState(initial);
@@ -53,7 +71,7 @@ export function DrawView({ initial }: { initial: DrawDTO }) {
     try {
       const r = await fetch(`/api/beacon/${d.beaconRound}`);
       const b = await r.json();
-      const hash = entries ? hashEntries(entries) : hashRange(d.rangeStart!, d.rangeEnd!);
+      const hash = entries ? hashEntries(entries, d.version) : hashRange(d.rangeStart!, d.rangeEnd!);
       const picks = computePicks({ ...d, entriesHash: hash }, b.output);
       const hashOk = hash === d.entriesHash;
       const picksOk = JSON.stringify(picks) === JSON.stringify(d.picks);
@@ -183,12 +201,20 @@ export function DrawView({ initial }: { initial: DrawDTO }) {
                 <p className="muted" style={{ margin: 0 }}>
                   {fmt(t.draws.verify1, { time: fmtTime(d.createdAt, locale), hash: d.entriesHash.slice(0, 12) + '...' })}
                 </p>
+                <p style={{ margin: 0 }}>
+                  {fmt(t.draws.leadTime, { lead: duration(new Date(d.drawAt).getTime() - new Date(d.createdAt).getTime(), t.draws.units) })}
+                </p>
                 <p className="muted" style={{ margin: 0 }}>
                   {fmt(t.draws.verify2, { round: d.beaconRound, time: fmtTime(d.drawAt, locale) })}
                 </p>
                 <p className="muted" style={{ margin: 0 }}>
-                  {fmt(t.draws.verify3, { id: d.id, hash: d.entriesHash.slice(0, 8) + '...' })}
+                  {fmt(d.version === 2 ? t.draws.verify3 : t.draws.verify3Legacy, { id: d.id, hash: d.entriesHash.slice(0, 8) + '...' })}
                 </p>
+                {d.version === 2 && entries && (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {t.draws.sortedNote}
+                  </p>
+                )}
               </div>
               <div className="field" style={{ marginTop: 12 }}>
                 <label>{t.draws.entriesHash}</label>
@@ -212,7 +238,7 @@ export function DrawView({ initial }: { initial: DrawDTO }) {
                   {check && check !== 'running' && (
                     <CheckItem state={check.ok ? 'ok' : 'bad'} title={check.ok ? t.draws.recomputeOk : t.draws.recomputeBad} />
                   )}
-                  <a className="btn btn-ghost btn-sm" href={`/v/${drawProofToken(d, d.beaconOutput!)}`} target="_blank" rel="noopener">
+                  <a className="btn btn-ghost btn-sm" href={`/v/${drawProofToken(d, d.beaconOutput!, d.beaconRound)}`} target="_blank" rel="noopener">
                     <Eye /> {t.draws.openProof}
                   </a>
                 </div>

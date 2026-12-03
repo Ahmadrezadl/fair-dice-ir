@@ -1,5 +1,5 @@
 // Copies the SDK builds and the C#/Python SDKs into public/sdk so they can be downloaded from fairdice.ir/sdk/...
-import { cpSync, mkdirSync, existsSync, readFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +29,5 @@ const npmCli = process.env.npm_execpath;
 if (npmCli && npmCli.endsWith('.js')) execFileSync(process.execPath, [npmCli, 'pack', '--pack-destination', out], { cwd: sdk, stdio: 'ignore' });
 else execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['pack', '--pack-destination', out], { cwd: sdk, stdio: 'ignore', shell: process.platform === 'win32' });
 const tgz = readdirSync(out).find((f) => f.endsWith('.tgz'));
-if (tgz) {
-  cpSync(join(out, tgz), join(out, 'fairdice-latest.tgz'));
-  if (tgz !== `fairdice-${version}.tgz`) renameSync(join(out, tgz), join(out, `fairdice-${version}.tgz`));
-}
+if (tgz) cpSync(join(out, tgz), join(out, 'fairdice-latest.tgz'));
 console.log(`sdk files copied to public/sdk (v${version})`);

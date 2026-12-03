@@ -1,4 +1,4 @@
-import { describeOp, verify } from 'fairdice';
+import { describeOp, verify } from 'fairdice-ir';
 import { body, fail, json, limited } from '@/lib/http';
 
 export const dynamic = 'force-dynamic';

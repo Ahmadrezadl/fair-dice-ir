@@ -6,13 +6,16 @@ import {
   commitmentOf,
   computeDraw,
   encodeToken,
+  mixClientSeed,
   validateOp,
   type LogEntry,
   type OpCode,
   type OpParams,
-} from 'fairdice';
-import { db, q } from './db';
+} from 'fairdice-ir';
+import { db, q, type Queryable } from './db';
 import { shortId } from './ids';
+import { registerCommitment } from './notary';
+import { roundTime } from './beacon';
 
 /** Rolls a room can make. Keys are also used by the UI. */
 export const ROOM_PRESETS: Record<string, [OpCode, OpParams]> = {
@@ -65,19 +68,66 @@ export function resolveSpec(spec: RollSpec): { code: OpCode; params: OpParams; l
 
 const cleanName = (s: unknown, fallback: string) => (typeof s === 'string' && s.trim() ? s.trim().slice(0, 32) : fallback);
 
-async function newEpoch(c: PoolClient | null, roomId: string, epoch: number) {
+
+type EpochRow = {
+  room_id: string;
+  epoch: number;
+  server_seed: string;
+  commitment: string;
+  client_seed: string;
+  log: LogEntry[];
+  next_nonce: number;
+  started_at: Date;
+  committed_at: Date | null;
+  beacon_round: string | null;
+  beacon_output: string | null;
+  revealed_at: Date | null;
+  token: string | null;
+};
+
+/**
+ * Seeds are made in advance: the server seed is generated, its commitment timestamped on the notary,
+ * and the epoch then waits for the first beacon round after that timestamp. Its output is mixed into
+ * the client seed (mixClientSeed([], [round, output])), so nobody - fairdice.ir included - could pick
+ * a server seed with known dice. Rolls are refused until the round is published ("sealing").
+ */
+async function newEpoch(c: Queryable, roomId: string, epoch: number) {
+  const exists = await c.query('SELECT 1 FROM room_epochs WHERE room_id = $1 AND epoch = $2', [roomId, epoch]);
+  if (exists.rowCount) return;
   const seed = randomBytes(32).toString('hex');
-  const sql = 'INSERT INTO room_epochs (room_id, epoch, server_seed, commitment, client_seed) VALUES ($1, $2, $3, $4, $5)';
-  const params = [roomId, epoch, seed, commitmentOf(seed), `room:${roomId}:${epoch}`];
-  if (c) await c.query(sql, params);
-  else await q(sql, params);
+  const commitment = commitmentOf(seed);
+  const receipt = await registerCommitment(commitment, `Room ${roomId}, seed #${epoch}`, c); // same connection: no nested checkout inside a transaction
+  const round = Math.floor(receipt.registered_at.getTime() / 1000 / 60) + 1;
+  await c.query(
+    `INSERT INTO room_epochs (room_id, epoch, server_seed, commitment, client_seed, committed_at, beacon_round)
+     VALUES ($1, $2, $3, $4, '', $5, $6) ON CONFLICT DO NOTHING`,
+    [roomId, epoch, seed, commitment, receipt.registered_at, round],
+  );
 }
+
+/** Mixes the beacon round into the epoch once it is published. Returns the sealed row, or null while waiting. */
+async function seal(c: Queryable, ep: EpochRow): Promise<EpochRow | null> {
+  if (ep.beacon_round === null || ep.beacon_output) return ep; // legacy epoch (fixed client seed) or already sealed
+  const b = await c.query<{ output: string }>('SELECT output FROM beacon_rounds WHERE round = $1', [ep.beacon_round]);
+  if (!b.rows[0]) return null;
+  const output = b.rows[0].output;
+  const clientSeed = mixClientSeed([], [Number(ep.beacon_round), output]);
+  await c.query('UPDATE room_epochs SET beacon_output = $3, client_seed = $4 WHERE room_id = $1 AND epoch = $2 AND beacon_output IS NULL', [ep.room_id, ep.epoch, output, clientSeed]);
+  return { ...ep, beacon_output: output, client_seed: clientSeed };
+}
+
+const sealingError = (ep: EpochRow) => ({
+  error: 'The new seed is being sealed with the next public beacon round. Try again in a moment.',
+  sealing: true,
+  readyAt: roundTime(Number(ep.beacon_round)).toISOString(),
+});
 
 export async function createRoom(name: unknown, preset: unknown) {
   const id = shortId(7);
   const p = typeof preset === 'string' && ROOM_PRESETS[preset] ? preset : 'backgammon';
   await q('INSERT INTO rooms (id, name, preset) VALUES ($1, $2, $3)', [id, cleanName(name, 'Dice room'), p]);
-  await newEpoch(null, id, 1);
+  await newEpoch(db(), id, 1);
+  await newEpoch(db(), id, 2); // ready in advance, so a reveal rarely has to wait for the beacon
   return { id };
 }
 
@@ -127,10 +177,12 @@ export async function getRoom(id: string, after = 0) {
   );
   const room = rooms[0];
   if (!room) return null;
-  const epochs = await q<{ epoch: number; commitment: string; client_seed: string; next_nonce: number; started_at: Date; revealed_at: Date | null; token: string | null }>(
-    'SELECT epoch, commitment, client_seed, next_nonce, started_at, revealed_at, token FROM room_epochs WHERE room_id = $1 ORDER BY epoch',
-    [id],
-  );
+  let epochs = await q<EpochRow>('SELECT * FROM room_epochs WHERE room_id = $1 AND epoch <= $2 ORDER BY epoch', [id, room.epoch]);
+  const cur = epochs.find((e) => e.epoch === room.epoch);
+  if (cur && cur.beacon_round !== null && !cur.beacon_output) {
+    const sealed = await seal(db(), cur);
+    if (sealed) epochs = epochs.map((e) => (e.epoch === sealed.epoch ? sealed : e));
+  }
   const events = await q<EventRow>(
     after > 0
       ? 'SELECT * FROM room_events WHERE room_id = $1 AND id > $2 ORDER BY id LIMIT 300'
@@ -146,9 +198,13 @@ export async function getRoom(id: string, after = 0) {
     epochs: epochs.map((e) => ({
       epoch: e.epoch,
       commitment: e.commitment,
-      clientSeed: e.client_seed,
+      clientSeed: e.client_seed || null,
       nextNonce: e.next_nonce,
       startedAt: e.started_at.toISOString(),
+      committedAt: e.committed_at?.toISOString() ?? null,
+      beaconRound: e.beacon_round === null ? null : Number(e.beacon_round),
+      sealed: e.beacon_round === null || !!e.beacon_output,
+      readyAt: e.beacon_round === null ? null : roundTime(Number(e.beacon_round)).toISOString(),
       revealedAt: e.revealed_at?.toISOString() ?? null,
       token: e.token,
     })),
@@ -177,7 +233,9 @@ export async function rollInRoom(id: string, actor: unknown, spec: RollSpec) {
   return tx(async (c) => {
     const room = (await c.query('SELECT epoch FROM rooms WHERE id = $1 FOR UPDATE', [id])).rows[0];
     if (!room) return { error: 'Room not found' };
-    const ep = (await c.query('SELECT * FROM room_epochs WHERE room_id = $1 AND epoch = $2', [id, room.epoch])).rows[0];
+    const row = (await c.query<EpochRow>('SELECT * FROM room_epochs WHERE room_id = $1 AND epoch = $2', [id, room.epoch])).rows[0];
+    const ep = await seal(c, row);
+    if (!ep) return sealingError(row);
     if (ep.next_nonce >= 5000) return { error: 'This seed is full; reveal it to start a new one' };
     const result = computeDraw(ep.server_seed, ep.client_seed, ep.next_nonce, op.code, op.params);
     const log: LogEntry[] = ep.log;
@@ -199,7 +257,9 @@ export async function revealRoom(id: string, actor: unknown) {
   return tx(async (c) => {
     const room = (await c.query('SELECT epoch, name FROM rooms WHERE id = $1 FOR UPDATE', [id])).rows[0];
     if (!room) return { error: 'Room not found' };
-    const ep = (await c.query('SELECT * FROM room_epochs WHERE room_id = $1 AND epoch = $2', [id, room.epoch])).rows[0];
+    const row = (await c.query<EpochRow>('SELECT * FROM room_epochs WHERE room_id = $1 AND epoch = $2', [id, room.epoch])).rows[0];
+    const ep = await seal(c, row);
+    if (!ep) return sealingError(row);
     const token = encodeToken({
       v: 1,
       s: ep.server_seed,
@@ -208,11 +268,13 @@ export async function revealRoom(id: string, actor: unknown) {
       o: ep.log,
       g: `Room: ${room.name}`.slice(0, 80),
       m: { room: id, seed: room.epoch },
-      t: Math.floor(new Date(ep.started_at).getTime() / 1000),
+      t: Math.floor((ep.committed_at ?? ep.started_at).getTime() / 1000),
+      ...(ep.beacon_round !== null ? { b: [Number(ep.beacon_round), ep.beacon_output!] as [number, string] } : {}),
     });
     await c.query('UPDATE room_epochs SET revealed_at = now(), token = $3 WHERE room_id = $1 AND epoch = $2', [id, room.epoch, token]);
     await c.query('UPDATE rooms SET epoch = epoch + 1, last_active_at = now() WHERE id = $1', [id]);
-    await newEpoch(c, id, room.epoch + 1);
+    await newEpoch(c, id, room.epoch + 1); // exists already unless the room predates v1.1
+    await newEpoch(c, id, room.epoch + 2);
     const ev = (
       await c.query(
         `INSERT INTO room_events (room_id, epoch, kind, actor, result) VALUES ($1, $2, 'reveal', $3, $4) RETURNING *`,

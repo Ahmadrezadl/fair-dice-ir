@@ -3,25 +3,37 @@
 Provably fair, seed-based randomness for online games and lotteries. Free for every service.
 
 Your game server rolls dice, shuffles cards and draws winners **locally** with the FairDice SDK: no API
-calls, no latency, works offline. Before the game it shows players a commitment (a SHA-256 of a secret
-seed). After the game it hands out one link, `https://fairdice.ir/v/<token>`, that replays every draw in
-the player's browser and proves nothing was changed.
+calls, no latency, works offline. At match start it sends the players' apps a commitment (a SHA-256 of a
+secret seed) and each app answers with a seed of its own, so neither side can steer the dice. After the
+match it hands out one link, `https://fairdice.ir/v/<token>`; the apps check it automatically and show a
+"verified" badge, and anyone can open it to replay every draw in their browser.
 
 ```sh
-npm i https://fairdice.ir/sdk/fairdice-latest.tgz
+npm install fairdice-ir        # pip install fairdice · dotnet add package FairDice
 ```
 
 ```js
-import { FairDice } from 'fairdice';
+// game server
+import { FairDice } from 'fairdice-ir';
 
 const fd = FairDice.backgammon();          // two six-sided dice per roll
-broadcast({ commitment: fd.commitment });  // 1. show players the commitment up front
-fd.setPlayerSeeds(['alice-seed', 'bob-seed']); // 2. optional: players add their own entropy
+broadcast({ fairdice: fd.commitment });    // 1. lock the seed; the apps keep the fingerprint
+fd.addPlayerSeed(seedFromAlice);           // 2. each app answers with FairDicePlayer.join()
+fd.addPlayerSeed(seedFromBob);
 
 fd.roll(); // [3, 5]                         3. roll as often as the game needs
 fd.roll(); // [6, 6]
 
-const link = fd.url();                     // 4. after the game: https://fairdice.ir/v/eyJ2Ijox...
+broadcast({ proof: fd.url() });            // 4. after the match: https://fairdice.ir/v/eyJ2Ijox...
+```
+
+```js
+// player app
+import { FairDicePlayer } from 'fairdice-ir';
+
+const me = new FairDicePlayer();
+on('match-start', ({ fairdice }) => send('seed', me.join(fairdice)));
+on('match-end', ({ proof }) => showBadge(me.check(proof).ok));
 ```
 
 The token only stores the seed, the client seed, the starting nonce and a run-length log of what was
@@ -35,9 +47,9 @@ recomputes every value itself.
 | **SDK** (JavaScript/TypeScript, Python, C#) | Dice in any notation, coins, ranged ints, floats, card shuffles and deals (52/54/36/32 decks, multi-deck shoes, dominoes), lottery picks, weighted loot tables, roulette, raw bytes. Zero dependencies, identical output in all three languages (checked against [`spec/test-vectors.json`](spec/test-vectors.json)). |
 | **Proof pages** `/v/<token>` | Verifies the commitment, replays every draw, shows statistics. Fully client-side; also embeddable (`/embed/v/<token>`) and available as JSON (`POST /api/verify`). |
 | **Commitment notary** `/c/<hash>` | Register a commitment before the game; fairdice.ir signs a timestamp so the operator can't claim a different seed later. |
-| **Public beacon** `/beacon` | One signed random value per minute from a pre-committed hash chain mixed with [drand](https://drand.love) (League of Entropy). Use it as a client seed nobody, including the operator, could know in advance. |
-| **Lottery draws** `/draws` | Publish a list of entries (or a ticket range) and a future draw time; winners come from the beacon round at that time. Anyone can recompute the result from the published entries hash. |
-| **Live rooms** `/rooms` | Shared dice tables for in-person or streamed games: everyone sees the commitment, every roll is logged, anyone can reveal and start a new epoch. |
+| **Public beacon** `/beacon` | One signed random value per minute from a hash chain announced a week ahead, mixed with [drand](https://drand.love) (League of Entropy); never published without drand. `fd.useBeacon()` mixes the next round into a match when there are no player apps. |
+| **Lottery draws** `/draws` | Publish a list of entries (or a ticket range) and a future draw time; winners come from the beacon round at that time and do not depend on the draw id or list order. Anyone can recompute the result from the published entries hash. |
+| **Live rooms** `/rooms` | Shared dice tables for in-person or streamed games: each seed is timestamped, then sealed with the next beacon round, every roll is logged, anyone can reveal and start a new seed. |
 | **Web roller** `/roll` | Roll, shuffle or draw in the browser and share a proof link. No account needed. |
 
 Full documentation: <https://fairdice.ir/docs> · How it works: <https://fairdice.ir/how-it-works>
@@ -50,7 +62,9 @@ int(n)  = rejection sampling on big-endian uint32 (unbiased)
 shuffle = forward Fisher-Yates
 nonce   = increments by one per draw
 commit  = SHA-256(serverSeed as lowercase hex text)
-token   = base64url(JSON { v: 1, s: serverSeed, c: clientSeed, n: firstNonce, o: [[op, params, times], ...] })
+token   = base64url(JSON { v: 1, s: serverSeed, c: clientSeed, n: firstNonce, o: [[op, params, times], ...],
+                       p?: playerSeeds, b?: [beaconRound, beaconOutput] })
+mixed   = with p or b: c = "mix:" + SHA-256("fairdice-mix-v1|" + sorted SHA-256(p[i]) joined by "," + "|" + (b ? round + ":" + output : ""))
 ```
 
 The complete protocol, op codes and deck formats are in the [docs](https://fairdice.ir/docs#protocol).
@@ -58,15 +72,17 @@ The complete protocol, op codes and deck formats are in the [docs](https://faird
 ## Other languages
 
 ```python
-from fairdice import FairDice        # sdk/python/fairdice.py, standard library only
+from fairdice import FairDice        # pip install fairdice (sdk/python, standard library only)
 fd = FairDice(dice="5d6", game="Yatzy")
+fd.add_player_seed(seed_from_app)
 fd.roll()      # [2, 2, 5, 6, 1]
 fd.url()
 ```
 
 ```csharp
-using FairDiceIR;                    // sdk/csharp/FairDice/FairDice.cs, .NET 8+
+using FairDiceIR;                    // dotnet add package FairDice (.NET Standard 2.0 / Unity, .NET 8)
 var fd = FairDice.Backgammon();
+fd.AddPlayerSeed(seedFromApp);
 int[] roll = fd.Roll();
 string link = fd.Url();
 ```
@@ -78,9 +94,9 @@ Single-file downloads are also served from the site: `https://fairdice.ir/sdk/fa
 ## Repository layout
 
 ```
-packages/fairdice/   TypeScript SDK (npm package "fairdice"), tests
-sdk/python/          Python SDK + vector tests
-sdk/csharp/          C# SDK + vector tests
+packages/fairdice/   TypeScript SDK (npm package "fairdice-ir"), tests
+sdk/python/          Python SDK (PyPI "fairdice") + vector tests
+sdk/csharp/          C# SDK (NuGet "FairDice") + vector tests
 spec/                Shared test vectors (generated by `npm run vectors`)
 apps/web/            Next.js site + API, beacon worker, Postgres schema
 tools/               Art pipeline (Codex-generated art -> optimized WebP)
@@ -111,3 +127,19 @@ After the first-time setup in [`deploy/README.md`](deploy/README.md), every upda
 ```sh
 bash /opt/fair-dice-ir/deploy/deploy.sh
 ```
+
+## Publishing the SDKs
+
+```sh
+npm run test:sdk && npm publish -w fairdice-ir --access public          # npm: fairdice-ir
+cd sdk/python && python -m build && python -m twine upload dist/*       # PyPI: fairdice
+cd sdk/csharp/FairDice && dotnet pack -c Release -o out                 # NuGet: FairDice
+dotnet nuget push out/FairDice.*.nupkg -k $NUGET_API_KEY -s https://api.nuget.org/v3/index.json
+```
+
+Bump the version in `packages/fairdice/package.json`, `sdk/python/pyproject.toml` and
+`sdk/csharp/FairDice/FairDice.csproj` together; all three must pass `spec/test-vectors.json`.
+
+## License
+
+MIT

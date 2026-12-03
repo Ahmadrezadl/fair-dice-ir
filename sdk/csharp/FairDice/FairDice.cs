@@ -1,21 +1,26 @@
-// FairDice protocol v1 - C# SDK (.NET 6+). Single file, no dependencies.
+// FairDice protocol v1 - C# SDK (.NET Standard 2.0+, .NET 8, Unity). Single file.
 // Produces exactly the same results as the JavaScript and Python SDKs
 // (see spec/test-vectors.json), so proofs verify on https://fairdice.ir.
 //
-//   var fd = new FairDice(new FairDiceOptions { Dice = "2d6", Game = "Backgammon" });
-//   Send(fd.Commitment);          // show players before the game
-//   int[] roll = fd.Roll();       // [3, 5]  - offline, no API calls
+//   var fd = FairDice.Backgammon();
+//   SendToApps(fd.Commitment);        // silently, at match start
+//   fd.AddPlayerSeed(seedFromApp);    // FairDicePlayer.Join() in each player's app
+//   int[] roll = fd.Roll();           // [3, 5]  - offline, no API calls
 //   ...
-//   string url = fd.Url();        // https://fairdice.ir/v/<token>  (reveals the seed)
+//   string url = fd.Url();            // https://fairdice.ir/v/<token>  (reveals the seed)
 //
 // A FairDice instance is NOT thread-safe: use one per match and lock if several threads roll.
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -91,8 +96,12 @@ namespace FairDiceIR
     {
         /// <summary>64 lowercase hex chars. Leave null to generate a secure seed (recommended).</summary>
         public string? ServerSeed { get; set; }
-        /// <summary>Player-provided entropy; set before the first draw.</summary>
+        /// <summary>Raw client seed. Prefer PlayerSeeds / AddPlayerSeed: seeds from the players' apps stop the server choosing the dice.</summary>
         public string? ClientSeed { get; set; }
+        /// <summary>Player seeds to mix into the client seed.</summary>
+        public IEnumerable<string>? PlayerSeeds { get; set; }
+        /// <summary>Beacon round to mix into the client seed (normally set by UseBeaconAsync).</summary>
+        public (long Round, string Output)? Beacon { get; set; }
         public long Nonce { get; set; }
         /// <summary>Default op for Roll(), e.g. "2d6" (backgammon) or "5d6" (Yatzy).</summary>
         public string? Dice { get; set; }
@@ -119,6 +128,46 @@ namespace FairDiceIR
         public string ClientSeed { get; set; } = "";
         public string? Game { get; set; }
         public List<Draw> Draws { get; } = new List<Draw>();
+        public int Count => Draws.Count;
+        /// <summary>Player seeds mixed into the client seed (empty when none).</summary>
+        public List<string> PlayerSeeds { get; } = new List<string>();
+        /// <summary>Public beacon round mixed into the client seed, if any.</summary>
+        public (long Round, string Output)? Beacon { get; set; }
+    }
+
+    public sealed class CommitmentReceipt
+    {
+        public string Hash { get; set; } = "";
+        public string? Label { get; set; }
+        public string RegisteredAt { get; set; } = "";
+        public string Signature { get; set; } = "";
+        public string Url { get; set; } = "";
+    }
+
+    public sealed class BeaconRound
+    {
+        public long Round { get; set; }
+        public string Time { get; set; } = "";
+        public string Output { get; set; } = "";
+        public string ChainValue { get; set; } = "";
+        public long? DrandRound { get; set; }
+        public string? DrandRandomness { get; set; }
+        public string Signature { get; set; } = "";
+    }
+
+    public sealed class PlayerCheck
+    {
+        /// <summary>Every check passed.</summary>
+        public bool Ok { get; set; }
+        /// <summary>The revealed seed matches the fingerprint received before the match.</summary>
+        public bool CommitmentOk { get; set; }
+        /// <summary>This player's seed is one of the seeds mixed into the dice.</summary>
+        public bool SeedIncluded { get; set; }
+        /// <summary>Recorded results match the proof (null when nothing was recorded).</summary>
+        public bool? DrawsOk { get; set; }
+        public List<string> Problems { get; } = new List<string>();
+        public string Url { get; set; } = "";
+        public VerifyResult? Result { get; set; }
     }
 
     public static class FairDiceProtocol
@@ -127,6 +176,7 @@ namespace FairDiceIR
         public const int MaxCount = 10000;
         public const int MaxDeck = 100000;
         public const int MaxPick = 100000;
+        public const int MaxPlayerSeeds = 64;
         private static readonly Regex SeedRe = new Regex("^[0-9a-f]{64}$", RegexOptions.Compiled);
         private static readonly string[] Suits = { "S", "H", "D", "C" };
         private static readonly string[] Ranks = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K" };
@@ -144,6 +194,41 @@ namespace FairDiceIR
             var sb = new StringBuilder(b.Length * 2);
             foreach (var x in b) sb.Append(x.ToString("x2"));
             return sb.ToString();
+        }
+
+        public static string Sha256Hex(string text)
+        {
+            using var sha = SHA256.Create();
+            return ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));
+        }
+
+        /// <summary>n cryptographically secure random bytes as hex.</summary>
+        public static string RandomHex(int bytes)
+        {
+            var b = new byte[bytes];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+            return ToHex(b);
+        }
+
+        internal static void CheckClientSeed(string? seed, string name = "client seed")
+        {
+            if (string.IsNullOrEmpty(seed) || seed!.Length > 256) throw new ArgumentException(name + " must be 1..256 chars");
+        }
+
+        /// <summary>
+        /// Combine player seeds and an optional beacon round into one client seed:
+        /// "mix:" + SHA-256 hex of ("fairdice-mix-v1|" + sorted SHA-256 hex of each seed joined by "," + "|" + (beacon ? round + ":" + output : "")).
+        /// Every seed counts regardless of length or order.
+        /// </summary>
+        public static string MixClientSeed(IEnumerable<string> playerSeeds, (long Round, string Output)? beacon = null)
+        {
+            var seeds = (playerSeeds ?? Enumerable.Empty<string>()).ToList();
+            if (seeds.Count > MaxPlayerSeeds) throw new ArgumentException($"At most {MaxPlayerSeeds} player seeds");
+            foreach (var x in seeds) CheckClientSeed(x, "player seed");
+            if (beacon.HasValue && (beacon.Value.Round < 0 || !IsValidServerSeed(beacon.Value.Output))) throw new ArgumentException("beacon must be (round, 64-hex output)");
+            var hashes = seeds.Select(Sha256Hex).OrderBy(h => h, StringComparer.Ordinal);
+            var tail = beacon.HasValue ? beacon.Value.Round.ToString(CultureInfo.InvariantCulture) + ":" + beacon.Value.Output : "";
+            return "mix:" + Sha256Hex("fairdice-mix-v1|" + string.Join(",", hashes) + "|" + tail);
         }
 
         // ------------------------------------------------------------ decks
@@ -430,7 +515,8 @@ namespace FairDiceIR
         private static readonly JsonWriterOptions WriterOptions = new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
         public static string ProofJson(string serverSeed, string clientSeed, long firstNonce, IEnumerable<(string code, object[] p, long times)> log,
-            string? game, IDictionary<string, object>? meta, long? createdAt)
+            string? game, IDictionary<string, object>? meta, long? createdAt,
+            IReadOnlyList<string>? playerSeeds = null, (long Round, string Output)? beacon = null)
         {
             using var ms = new MemoryStream();
             using (var w = new Utf8JsonWriter(ms, WriterOptions))
@@ -460,6 +546,19 @@ namespace FairDiceIR
                     w.WriteEndObject();
                 }
                 if (createdAt.HasValue) w.WriteNumber("t", createdAt.Value);
+                if (playerSeeds != null && playerSeeds.Count > 0)
+                {
+                    w.WriteStartArray("p");
+                    foreach (var x in playerSeeds) w.WriteStringValue(x);
+                    w.WriteEndArray();
+                }
+                if (beacon.HasValue)
+                {
+                    w.WriteStartArray("b");
+                    w.WriteNumberValue(beacon.Value.Round);
+                    w.WriteStringValue(beacon.Value.Output);
+                    w.WriteEndArray();
+                }
                 w.WriteEndObject();
             }
             return Encoding.UTF8.GetString(ms.ToArray());
@@ -493,6 +592,18 @@ namespace FairDiceIR
                 Game = root.TryGetProperty("g", out var g) ? g.GetString() : null,
             };
             if (expectedCommitment != null) res.CommitmentMatches = expectedCommitment.Trim().ToLowerInvariant() == res.Commitment;
+            if (root.TryGetProperty("p", out var pp))
+            {
+                foreach (var x in pp.EnumerateArray()) res.PlayerSeeds.Add(x.GetString() ?? throw new FormatException("player seeds must be strings"));
+                if (res.PlayerSeeds.Count < 1 || res.PlayerSeeds.Count > MaxPlayerSeeds) throw new FormatException("p must list 1..64 player seeds");
+            }
+            if (root.TryGetProperty("b", out var bb))
+            {
+                if (bb.ValueKind != JsonValueKind.Array || bb.GetArrayLength() != 2) throw new FormatException("b must be [round, output]");
+                res.Beacon = (bb[0].GetInt64(), bb[1].GetString() ?? "");
+            }
+            if ((res.PlayerSeeds.Count > 0 || res.Beacon.HasValue) && client != MixClientSeed(res.PlayerSeeds, res.Beacon))
+                throw new FormatException("c does not match the player seeds and beacon round in the proof");
             using var mac = new HMACSHA256(Encoding.UTF8.GetBytes(seed));
             int index = 0;
             foreach (var e in root.GetProperty("o").EnumerateArray())
@@ -509,6 +620,164 @@ namespace FairDiceIR
                 }
             }
             return res;
+        }
+
+        /// <summary>Canonical JSON of a draw result (for comparing results across apps).</summary>
+        public static string ResultJson(object? result)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms, WriterOptions)) WriteResult(w, result);
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        private static void WriteResult(Utf8JsonWriter w, object? v)
+        {
+            switch (v)
+            {
+                case null: w.WriteNullValue(); break;
+                case DealResult d:
+                    w.WriteStartObject();
+                    w.WriteStartArray("hands"); foreach (var h in d.Hands) WriteResult(w, h); w.WriteEndArray();
+                    w.WritePropertyName("rest"); WriteResult(w, d.Rest);
+                    w.WriteEndObject(); break;
+                case JsonElement e: WriteResult(w, Plain(e)); break;
+                case string s: w.WriteStringValue(s); break;
+                case bool b: w.WriteBooleanValue(b); break;
+                case int i: w.WriteNumberValue(i); break;
+                case long l: w.WriteNumberValue(l); break;
+                case double x: w.WriteNumberValue(x); break;
+                case float f: w.WriteNumberValue(f); break;
+                case System.Collections.IDictionary dict:
+                    w.WriteStartObject();
+                    foreach (System.Collections.DictionaryEntry kv in dict) { w.WritePropertyName(Convert.ToString(kv.Key, CultureInfo.InvariantCulture) ?? ""); WriteResult(w, kv.Value); }
+                    w.WriteEndObject(); break;
+                case System.Collections.IEnumerable list:
+                    w.WriteStartArray(); foreach (var item in list) WriteResult(w, item); w.WriteEndArray(); break;
+                default:
+                    if (v is short || v is byte || v is sbyte || v is ushort || v is uint) { w.WriteNumberValue(Convert.ToInt64(v, CultureInfo.InvariantCulture)); break; }
+                    throw new ArgumentException("unsupported result type " + v.GetType());
+            }
+        }
+
+        private static object? Plain(JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.String: return e.GetString();
+                case JsonValueKind.Number: return e.TryGetInt64(out var l) ? (object)l : e.GetDouble();
+                case JsonValueKind.True: return true;
+                case JsonValueKind.False: return false;
+                case JsonValueKind.Array: return e.EnumerateArray().Select(Plain).ToList();
+                case JsonValueKind.Object:
+                    var d = new Dictionary<string, object?>();
+                    foreach (var p in e.EnumerateObject()) d[p.Name] = Plain(p.Value);
+                    return d;
+                default: return null;
+            }
+        }
+    }
+
+    /// <summary>Optional helpers that talk to fairdice.ir. The core SDK never needs the network.</summary>
+    public static class FairDiceOnline
+    {
+        public const int BeaconRoundSeconds = 60;
+        private static readonly HttpClient SharedHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+
+        /// <summary>First beacon round strictly after a moment (round r is due at unix r * 60).</summary>
+        public static long BeaconRoundAfter(DateTimeOffset time) => time.ToUnixTimeSeconds() / BeaconRoundSeconds + 1;
+
+        internal static long RoundAfterIso(string iso) =>
+            BeaconRoundAfter(DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal));
+
+        private static async Task<(int status, JsonElement body)> SendAsync(HttpClient? http, string url, string? json, CancellationToken ct)
+        {
+            using var req = new HttpRequestMessage(json == null ? HttpMethod.Get : HttpMethod.Post, url);
+            if (json != null) req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var res = await (http ?? SharedHttp).SendAsync(req, ct).ConfigureAwait(false);
+            var text = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+            JsonElement body;
+            try
+            {
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+                body = doc.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                using var doc = JsonDocument.Parse("{}");
+                body = doc.RootElement.Clone();
+            }
+            return ((int)res.StatusCode, body);
+        }
+
+        private static JsonElement Ok((int status, JsonElement body) r)
+        {
+            if (r.status >= 400)
+            {
+                string? msg = r.body.ValueKind == JsonValueKind.Object && r.body.TryGetProperty("error", out var e) ? e.GetString() : null;
+                throw new InvalidOperationException(msg ?? $"fairdice.ir request failed ({r.status})");
+            }
+            return r.body;
+        }
+
+        private static string? Str(JsonElement o, string name) =>
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        private static BeaconRound ToBeacon(JsonElement b) => new BeaconRound
+        {
+            Round = b.GetProperty("round").GetInt64(),
+            Time = Str(b, "time") ?? "",
+            Output = Str(b, "output") ?? "",
+            ChainValue = Str(b, "chainValue") ?? "",
+            DrandRound = b.TryGetProperty("drandRound", out var dr) && dr.ValueKind == JsonValueKind.Number ? dr.GetInt64() : (long?)null,
+            DrandRandomness = Str(b, "drandRandomness"),
+            Signature = Str(b, "signature") ?? "",
+        };
+
+        private static string Json(Action<Utf8JsonWriter> write)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms)) { w.WriteStartObject(); write(w); w.WriteEndObject(); }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        /// <summary>Timestamp a commitment on the fairdice.ir notary (idempotent per hash).</summary>
+        public static async Task<CommitmentReceipt> RegisterCommitmentAsync(string hash, string? label = null, string baseUrl = "https://fairdice.ir", HttpClient? http = null, CancellationToken ct = default)
+        {
+            var body = Json(w => { w.WriteString("hash", hash); if (label != null) w.WriteString("label", label); });
+            var r = Ok(await SendAsync(http, baseUrl.TrimEnd('/') + "/api/commitments", body, ct).ConfigureAwait(false));
+            return new CommitmentReceipt { Hash = Str(r, "hash") ?? hash, Label = Str(r, "label"), RegisteredAt = Str(r, "registeredAt") ?? "", Signature = Str(r, "signature") ?? "", Url = Str(r, "url") ?? "" };
+        }
+
+        /// <summary>A published beacon round, or null if it is not published yet.</summary>
+        public static async Task<BeaconRound?> TryGetBeaconAsync(long round, string baseUrl = "https://fairdice.ir", HttpClient? http = null, CancellationToken ct = default)
+        {
+            var r = await SendAsync(http, baseUrl.TrimEnd('/') + "/api/beacon/" + round.ToString(CultureInfo.InvariantCulture), null, ct).ConfigureAwait(false);
+            if (r.status == 404) return null;
+            return ToBeacon(Ok(r));
+        }
+
+        /// <summary>Wait until a beacon round is published (due at round * 60 s) and return it.</summary>
+        public static async Task<BeaconRound> WaitForBeaconAsync(long round, string baseUrl = "https://fairdice.ir", TimeSpan? timeout = null, HttpClient? http = null, CancellationToken ct = default)
+        {
+            var due = DateTimeOffset.FromUnixTimeSeconds(round * BeaconRoundSeconds);
+            var start = DateTimeOffset.UtcNow > due ? DateTimeOffset.UtcNow : due;
+            var deadline = start + (timeout ?? TimeSpan.FromSeconds(90));
+            while (true)
+            {
+                var wait = due - DateTimeOffset.UtcNow;
+                if (wait > TimeSpan.Zero) await Task.Delay(wait + TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+                var b = await TryGetBeaconAsync(round, baseUrl, http, ct).ConfigureAwait(false);
+                if (b != null) return b;
+                if (DateTimeOffset.UtcNow >= deadline) throw new TimeoutException($"Beacon round {round} was not published in time");
+                await Task.Delay(2000, ct).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Store a proof token on fairdice.ir and get a short link.</summary>
+        public static async Task<string> ShortenTokenAsync(string token, string baseUrl = "https://fairdice.ir", HttpClient? http = null, CancellationToken ct = default)
+        {
+            var r = Ok(await SendAsync(http, baseUrl.TrimEnd('/') + "/api/proofs", Json(w => w.WriteString("token", token)), ct).ConfigureAwait(false));
+            return Str(r, "url") ?? "";
         }
     }
 
@@ -530,19 +799,29 @@ namespace FairDiceIR
 
         private readonly HMACSHA256 _mac;
         private readonly List<(string code, object[] p, long times)> _log = new List<(string, object[], long)>();
+        private List<string> _players = new List<string>();
+        private (long Round, string Output)? _beacon;
+        private CommitmentReceipt? _receipt;
         private readonly (int sides, int count)? _defaultDice;
         private readonly bool _keepHistory;
 
         public FairDice(FairDiceOptions? opts = null)
         {
             opts ??= new FairDiceOptions();
-            var seed = (opts.ServerSeed ?? FairDiceProtocol.ToHex(RandomNumberGenerator.GetBytes(32))).ToLowerInvariant();
+            var seed = (opts.ServerSeed ?? FairDiceProtocol.RandomHex(32)).ToLowerInvariant();
             if (!FairDiceProtocol.IsValidServerSeed(seed)) throw new ArgumentException("ServerSeed must be 64 hex chars");
-            var client = opts.ClientSeed ?? FairDiceProtocol.ToHex(RandomNumberGenerator.GetBytes(8));
-            if (client.Length < 1 || client.Length > 256) throw new ArgumentException("ClientSeed must be 1..256 chars");
+            var client = opts.ClientSeed ?? FairDiceProtocol.RandomHex(8);
+            FairDiceProtocol.CheckClientSeed(client, "ClientSeed");
             ServerSeed = seed;
             Commitment = FairDiceProtocol.CommitmentOf(seed);
             ClientSeed = client;
+            if (opts.PlayerSeeds != null || opts.Beacon.HasValue)
+            {
+                _players = (opts.PlayerSeeds ?? Enumerable.Empty<string>()).ToList();
+                _beacon = opts.Beacon;
+                ClientSeed = FairDiceProtocol.MixClientSeed(_players, _beacon);
+                if (opts.ClientSeed != null && opts.ClientSeed != ClientSeed) throw new ArgumentException("ClientSeed does not match PlayerSeeds/Beacon");
+            }
             FirstNonce = opts.Nonce;
             Game = opts.Game;
             Meta = opts.Meta;
@@ -556,21 +835,39 @@ namespace FairDiceIR
         public static FairDice Backgammon(string? clientSeed = null) => new FairDice(new FairDiceOptions { Dice = "2d6", Game = "Backgammon", ClientSeed = clientSeed });
         public static FairDice Yatzy(string? clientSeed = null) => new FairDice(new FairDiceOptions { Dice = "5d6", Game = "Yatzy", ClientSeed = clientSeed });
 
-        /// <summary>Set player-provided entropy. Only before the first draw.</summary>
+        /// <summary>Player seeds mixed into the client seed so far.</summary>
+        public IReadOnlyList<string> PlayerSeeds => _players;
+        /// <summary>Beacon round mixed into the client seed, if any.</summary>
+        public (long Round, string Output)? Beacon => _beacon;
+
+        private void AssertNoDraws(string what)
+        {
+            if (Count > 0) throw new InvalidOperationException(what + " must be called before the first draw");
+        }
+
+        /// <summary>Replace the client seed with a raw value (drops player seeds and beacon). Before the first draw only.</summary>
         public FairDice SetClientSeed(string seed)
         {
-            if (Count > 0) throw new InvalidOperationException("SetClientSeed must be called before the first draw");
-            if (string.IsNullOrEmpty(seed) || seed.Length > 256) throw new ArgumentException("ClientSeed must be 1..256 chars");
+            AssertNoDraws("SetClientSeed");
+            FairDiceProtocol.CheckClientSeed(seed, "ClientSeed");
+            _players = new List<string>();
+            _beacon = null;
             ClientSeed = seed;
             return this;
         }
 
-        /// <summary>Combine several players' seeds (order-independent).</summary>
+        /// <summary>Mix the seeds the players' apps sent (after receiving the commitment) into the client seed. Every seed counts.</summary>
         public FairDice SetPlayerSeeds(IEnumerable<string> seeds)
         {
-            var joined = string.Join("|", seeds.OrderBy(s => s, StringComparer.Ordinal));
-            return SetClientSeed(joined.Length > 256 ? joined.Substring(0, 256) : joined);
+            AssertNoDraws("SetPlayerSeeds");
+            var next = seeds.ToList();
+            ClientSeed = FairDiceProtocol.MixClientSeed(next, _beacon);
+            _players = next;
+            return this;
         }
+
+        /// <summary>Add one player's seed (see SetPlayerSeeds).</summary>
+        public FairDice AddPlayerSeed(string seed) => SetPlayerSeeds(_players.Concat(new[] { seed }));
 
         public object Draw(string code, params object[] p)
         {
@@ -578,10 +875,11 @@ namespace FairDiceIR
             FairDiceProtocol.ValidateOp(code, p);
             long nonce = Nonce;
             var result = FairDiceProtocol.ExecuteOp(new ByteStream(_mac, ClientSeed, nonce), code, p);
-            if (_log.Count > 0 && _log[^1].code == code && SameParams(_log[^1].p, p))
+            int lastIndex = _log.Count - 1;
+            if (lastIndex >= 0 && _log[lastIndex].code == code && SameParams(_log[lastIndex].p, p))
             {
-                var last = _log[^1];
-                _log[^1] = (last.code, last.p, last.times + 1);
+                var last = _log[lastIndex];
+                _log[lastIndex] = (last.code, last.p, last.times + 1);
             }
             else _log.Add((code, (object[])p.Clone(), 1));
             if (_keepHistory) History.Add(new Draw { Index = Count, Nonce = nonce, Code = code, Params = p, Result = result });
@@ -623,7 +921,7 @@ namespace FairDiceIR
         public string Bytes(int length = 32) => (string)Draw("b", (long)length);
 
         /// <summary>Serialized proof JSON (contains the secret seed) - persist it to resume after restarts.</summary>
-        public string StateJson() => FairDiceProtocol.ProofJson(ServerSeed, ClientSeed, FirstNonce, _log, Game, Meta, CreatedAt);
+        public string StateJson() => FairDiceProtocol.ProofJson(ServerSeed, ClientSeed, FirstNonce, _log, Game, Meta, CreatedAt, _players, _beacon);
 
         public Reveal Reveal()
         {
@@ -649,10 +947,16 @@ namespace FairDiceIR
                 meta = new Dictionary<string, object>();
                 foreach (var p in m.EnumerateObject()) meta[p.Name] = p.Value.Clone();
             }
+            List<string>? players = null;
+            if (r.TryGetProperty("p", out var pp)) players = pp.EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+            (long Round, string Output)? beacon = null;
+            if (r.TryGetProperty("b", out var bb)) beacon = (bb[0].GetInt64(), bb[1].GetString() ?? "");
             var fd = new FairDice(new FairDiceOptions
             {
                 ServerSeed = r.GetProperty("s").GetString(),
                 ClientSeed = r.GetProperty("c").GetString(),
+                PlayerSeeds = players,
+                Beacon = beacon,
                 Nonce = r.GetProperty("n").GetInt64(),
                 Game = r.TryGetProperty("g", out var g) ? g.GetString() : null,
                 Meta = meta,
@@ -678,6 +982,161 @@ namespace FairDiceIR
             _ => throw new FormatException("unsupported param"),
         };
 
+        // ------------------------------------------------------------ optional online helpers
+
+        /// <summary>Timestamp the commitment on fairdice.ir (proves when the seed was locked). Idempotent.</summary>
+        public async Task<CommitmentReceipt> RegisterAsync(string? label = null, HttpClient? http = null, CancellationToken ct = default)
+        {
+            if (_receipt == null) _receipt = await FairDiceOnline.RegisterCommitmentAsync(Commitment, label ?? Game, BaseUrl, http, ct).ConfigureAwait(false);
+            return _receipt;
+        }
+
+        /// <summary>
+        /// Mix the first public beacon round published after the commitment's timestamp into the client seed
+        /// (registers the commitment, then waits up to ~60 s). Call after SetPlayerSeeds, before the first draw.
+        /// </summary>
+        public async Task<BeaconRound> UseBeaconAsync(long? round = null, HttpClient? http = null, CancellationToken ct = default)
+        {
+            AssertNoDraws("UseBeaconAsync");
+            var receipt = await RegisterAsync(null, http, ct).ConfigureAwait(false);
+            long first = FairDiceOnline.RoundAfterIso(receipt.RegisteredAt);
+            long target = round ?? first;
+            if (target < first) throw new ArgumentOutOfRangeException(nameof(round), $"Beacon round {target} is not after the commitment was registered ({receipt.RegisteredAt})");
+            var b = await FairDiceOnline.WaitForBeaconAsync(target, BaseUrl, null, http, ct).ConfigureAwait(false);
+            AssertNoDraws("UseBeaconAsync");
+            _beacon = (b.Round, b.Output);
+            ClientSeed = FairDiceProtocol.MixClientSeed(_players, _beacon);
+            return b;
+        }
+
+        /// <summary>Reveal and store the proof on fairdice.ir; returns a short link.</summary>
+        public async Task<string> ShortUrlAsync(HttpClient? http = null, CancellationToken ct = default)
+        {
+            var token = Reveal().Token;
+            return await FairDiceOnline.ShortenTokenAsync(token, BaseUrl, http, ct).ConfigureAwait(false);
+        }
+
         public void Dispose() => _mac.Dispose();
+    }
+
+    /// <summary>
+    /// The player's side of a match. Runs in the game app (e.g. Unity), so the player never looks at hashes:
+    /// <code>
+    /// var me = new FairDicePlayer();
+    /// SendToServer(me.Join(commitmentFromServer));   // at match start
+    /// me.Saw(roll);                                  // optional, each result shown
+    /// var check = me.Check(proofUrl);                // after the match, offline
+    /// ShowBadge(check.Ok, check.Url);
+    /// </code>
+    /// </summary>
+    public sealed class FairDicePlayer
+    {
+        private static readonly Regex Hex64 = new Regex("^[0-9a-f]{64}$", RegexOptions.Compiled);
+        private readonly List<(int Index, string Json)> _seen = new List<(int, string)>();
+
+        public string Seed { get; }
+        public string BaseUrl { get; }
+        /// <summary>Fingerprint received from the server, once Join was called.</summary>
+        public string? Commitment { get; private set; }
+
+        public FairDicePlayer(string? seed = null, string baseUrl = "https://fairdice.ir")
+        {
+            Seed = seed ?? FairDiceProtocol.RandomHex(16);
+            FairDiceProtocol.CheckClientSeed(Seed, "seed");
+            BaseUrl = baseUrl.TrimEnd('/');
+        }
+
+        /// <summary>Call with the fingerprint (fd.Commitment) the server sends at match start. Returns the seed to send back.</summary>
+        public string Join(string commitment)
+        {
+            var c = (commitment ?? "").Trim().ToLowerInvariant();
+            if (!Hex64.IsMatch(c)) throw new ArgumentException("commitment must be 64 hex characters");
+            if (Commitment != null && Commitment != c) throw new InvalidOperationException("This FairDicePlayer already joined another match; create a new one per match");
+            Commitment = c;
+            return Seed;
+        }
+
+        /// <summary>Optional: record a result the game showed, in order (or with its draw index).</summary>
+        public void Saw(object result, int? index = null)
+        {
+            int i = index ?? (_seen.Count > 0 ? _seen[_seen.Count - 1].Index + 1 : 0);
+            if (i < 0) throw new ArgumentOutOfRangeException(nameof(index));
+            _seen.Add((i, FairDiceProtocol.ResultJson(result)));
+        }
+
+        /// <summary>Verify the proof link or token sent after the match. With complete = true the proof must contain exactly the recorded draws.</summary>
+        public PlayerCheck Check(string urlOrToken, bool complete = false)
+        {
+            var check = new PlayerCheck();
+            string token = "";
+            VerifyResult? result = null;
+            try
+            {
+                token = FairDiceProtocol.ExtractToken(urlOrToken ?? "");
+                result = FairDiceProtocol.Verify(token);
+            }
+            catch (Exception e) when (e is FormatException || e is ArgumentException || e is JsonException || e is KeyNotFoundException || e is InvalidOperationException)
+            {
+                check.Problems.Add("Not a valid proof: " + e.Message);
+            }
+            check.Url = token.Length > 0 ? $"{BaseUrl}/v/{token}" : "";
+            check.Result = result;
+            if (result == null) return check;
+
+            check.CommitmentOk = Commitment != null && result.Commitment == Commitment;
+            if (Commitment == null) check.Problems.Add("Join() was never called, so there is no fingerprint to compare with");
+            else if (!check.CommitmentOk) check.Problems.Add("The revealed seed does not match the fingerprint received before the match");
+
+            check.SeedIncluded = result.PlayerSeeds.Contains(Seed);
+            if (!check.SeedIncluded) check.Problems.Add("This player's seed was not mixed into the dice");
+
+            if (_seen.Count > 0)
+            {
+                var draws = result.Draws;
+                check.DrawsOk = _seen.All(s => s.Index < draws.Count && FairDiceProtocol.ResultJson(draws[s.Index].Result) == s.Json);
+                if (check.DrawsOk == false) check.Problems.Add("Some results shown in the game differ from the proof");
+            }
+            if (complete && result.Count != _seen.Count)
+            {
+                check.DrawsOk = false;
+                check.Problems.Add($"The proof has {result.Count} draws but the game showed {_seen.Count}");
+            }
+            check.Ok = check.Problems.Count == 0;
+            return check;
+        }
+
+        /// <summary>Persist across app restarts (contains no server secrets).</summary>
+        public string ToJson()
+        {
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteString("seed", Seed);
+                if (Commitment != null) w.WriteString("commitment", Commitment); else w.WriteNull("commitment");
+                w.WriteStartArray("seen");
+                foreach (var (index, json) in _seen)
+                {
+                    w.WriteStartArray();
+                    w.WriteNumberValue(index);
+                    using (var doc = JsonDocument.Parse(json)) doc.RootElement.WriteTo(w);
+                    w.WriteEndArray();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
+        public static FairDicePlayer Restore(string json, string baseUrl = "https://fairdice.ir")
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var p = new FairDicePlayer(r.GetProperty("seed").GetString(), baseUrl);
+            if (r.TryGetProperty("commitment", out var c) && c.ValueKind == JsonValueKind.String) p.Join(c.GetString()!);
+            if (r.TryGetProperty("seen", out var seen))
+                foreach (var e in seen.EnumerateArray()) p._seen.Add((e[0].GetInt32(), FairDiceProtocol.ResultJson(e[1])));
+            return p;
+        }
     }
 }

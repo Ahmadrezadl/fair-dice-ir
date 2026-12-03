@@ -90,5 +90,54 @@ var ver = FairDiceProtocol.Verify(url, restored.Commitment);
 if (ver.CommitmentMatches == true && ver.Draws.Count == 32 && rolls.Select((r, i) => ((int[])ver.Draws[i].Result).SequenceEqual(r)).All(b => b)) ok++;
 else { fail++; Console.WriteLine("url verify mismatch"); }
 
+void Expect(bool cond, string name) { if (cond) ok++; else { fail++; Console.WriteLine("FAILED: " + name); } }
+
+// mixed client seeds (player seeds + beacon), shared with JS/Python
+foreach (var m in vec.GetProperty("mix").EnumerateArray())
+{
+    var seeds = m.GetProperty("playerSeeds").EnumerateArray().Select(x => x.GetString()!).ToList();
+    (long Round, string Output)? b = null;
+    var bj = m.GetProperty("beacon");
+    if (bj.ValueKind == JsonValueKind.Array) b = (bj[0].GetInt64(), bj[1].GetString()!);
+    Expect(FairDiceProtocol.MixClientSeed(seeds, b) == m.GetProperty("clientSeed").GetString(), "mix " + string.Join(",", seeds));
+}
+Expect(FairDiceProtocol.MixClientSeed(new[] { new string('0', 256), "honest" }) != FairDiceProtocol.MixClientSeed(new[] { new string('0', 256) }), "long seed cannot erase others");
+
+// tokens re-encode byte-identically to the JS SDK (including p and b)
+foreach (var t in vec.GetProperty("tokens").EnumerateArray())
+    Expect(FairDice.Restore(t.GetProperty("proof").GetRawText()).Token() == t.GetProperty("token").GetString(), "token encoding matches JS");
+
+// silent handshake: server + two player apps
+var server = FairDice.Backgammon();
+var alice = new FairDicePlayer();
+var bob = new FairDicePlayer();
+server.AddPlayerSeed(alice.Join(server.Commitment)).AddPlayerSeed(bob.Join(server.Commitment));
+for (int i = 0; i < 15; i++) { var r = server.Roll(); alice.Saw(r); bob.Saw(r); }
+var resumed = FairDice.Restore(server.StateJson(), "2d6");
+Expect(resumed.PlayerSeeds.SequenceEqual(server.PlayerSeeds) && resumed.ClientSeed == server.ClientSeed, "restore keeps player seeds");
+var proofUrl = server.Url();
+var aliceCheck = alice.Check(proofUrl, true);
+Expect(aliceCheck.Ok, "player check: " + string.Join("; ", aliceCheck.Problems));
+Expect(FairDicePlayer.Restore(bob.ToJson()).Check(proofUrl, true).Ok, "player restore");
+
+// a proof made by the JS SDK passes a C# player's check
+var mixed = vec.GetProperty("tokens")[1];
+var jsPlayer = new FairDicePlayer("p2");
+jsPlayer.Join(FairDiceProtocol.CommitmentOf(mixed.GetProperty("proof").GetProperty("s").GetString()!));
+Expect(jsPlayer.Check(mixed.GetProperty("token").GetString()!).Ok, "C# player verifies JS proof");
+
+// attacks are caught
+var shown = FairDice.Backgammon(); var real = FairDice.Backgammon(); var p1 = new FairDicePlayer();
+real.AddPlayerSeed(p1.Join(shown.Commitment)); real.Roll();
+Expect(!p1.Check(real.Url()).CommitmentOk, "detects swapped seed");
+var s2 = FairDice.Backgammon(); var p2 = new FairDicePlayer();
+p2.Join(s2.Commitment); s2.AddPlayerSeed("server-made"); s2.Roll();
+Expect(!p2.Check(s2.Url()).SeedIncluded, "detects dropped seed");
+var s3 = FairDice.Backgammon(); var p3 = new FairDicePlayer();
+s3.AddPlayerSeed(p3.Join(s3.Commitment)); p3.Saw(s3.Roll()); s3.Coin(); p3.Saw(s3.Roll());
+Expect(p3.Check(s3.Url(), true).DrawsOk == false, "detects hidden draw");
+try { FairDiceProtocol.Verify(FairDiceProtocol.ToBase64Url(Encoding.UTF8.GetBytes(resumed.StateJson().Replace(bob.Seed, "someone-else")))); Expect(false, "tampered p accepted"); }
+catch (FormatException) { ok++; }
+
 Console.WriteLine($"csharp: {ok} ok, {fail} failed");
 return fail == 0 ? 0 : 1;

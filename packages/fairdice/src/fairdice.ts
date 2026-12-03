@@ -17,24 +17,32 @@ import {
   appendToLog,
   assertClientSeed,
   assertServerSeed,
-  beaconSeed,
   commitmentOf,
   encodeToken,
   logCount,
+  mixClientSeed,
   validateProof,
+  MAX_PLAYER_SEEDS,
   type Draw,
   type LogEntry,
   type Meta,
   type ProofV1,
 } from './proof.js';
 import { PRESETS, type PresetId } from './presets.js';
-import { getBeacon, registerCommitment, shortenToken, type BeaconRound, type CommitmentReceipt } from './online.js';
+import { beaconRoundAfter, registerCommitment, shortenToken, waitForBeacon, type BeaconRound, type CommitmentReceipt } from './online.js';
 
 export interface FairDiceOptions {
   /** 64 lowercase hex chars. Omit to generate a fresh secure seed (recommended). */
   serverSeed?: string;
-  /** Player-provided entropy. Set it before the first draw. Defaults to a random value. */
+  /**
+   * Raw client seed. Prefer setPlayerSeeds()/addPlayerSeed(): seeds from the players' apps,
+   * sent after they received the commitment, are what stop the server choosing the dice.
+   */
   clientSeed?: string;
+  /** Player seeds to mix into the client seed (same as calling setPlayerSeeds). */
+  playerSeeds?: string[];
+  /** Beacon round to mix into the client seed: [round, output] (normally set by useBeacon()). */
+  beacon?: [number, string];
   /** Nonce of the first draw (default 0). */
   nonce?: number;
   /** Default op for roll() as dice notation, e.g. "2d6" for backgammon or "5d6" for Yatzy. */
@@ -64,11 +72,12 @@ export interface Reveal {
 /**
  * A provably fair, seed-based random source for one game / match / round.
  *
- *   const fd = new FairDice({ dice: '2d6', game: 'Backgammon' });
- *   show(fd.commitment);        // tell players before the game starts
- *   fd.roll();                  // -> [3, 5]   (works offline, no API calls)
+ *   const fd = FairDice.backgammon();
+ *   sendToApps({ fairdice: fd.commitment }); // silently, at match start
+ *   fd.addPlayerSeed(seedFromEachApp);       // FairDicePlayer.join() in each app
+ *   fd.roll();                               // -> [3, 5]   (offline, no API calls)
  *   ...
- *   fd.url();                   // -> https://fairdice.ir/v/<token>  (reveals the seed)
+ *   fd.url();                                // -> https://fairdice.ir/v/<token>  (reveals the seed)
  */
 export class FairDice {
   readonly serverSeed: string;
@@ -82,6 +91,9 @@ export class FairDice {
   readonly history: Draw[] = [];
 
   private _clientSeed: string;
+  private _players: string[] = [];
+  private _beacon: [number, string] | null = null;
+  private _receipt: CommitmentReceipt | null = null;
   private readonly mac: HmacSha256;
   private readonly log: LogEntry[] = [];
   private readonly defaultOp?: Op;
@@ -100,6 +112,14 @@ export class FairDice {
     this.serverSeed = seed;
     this.commitment = commitmentOf(seed);
     this._clientSeed = client;
+    if (opts.playerSeeds || opts.beacon) {
+      this._players = [...(opts.playerSeeds ?? [])];
+      this._beacon = opts.beacon ? [opts.beacon[0], opts.beacon[1]] : null;
+      this._clientSeed = mixClientSeed(this._players, this._beacon);
+      if (opts.clientSeed !== undefined && opts.clientSeed !== this._clientSeed) {
+        throw new TypeError('clientSeed does not match playerSeeds/beacon');
+      }
+    }
     this.firstNonce = nonce;
     this.mac = new HmacSha256(utf8(seed));
     this.game = opts.game;
@@ -150,22 +170,45 @@ export class FairDice {
   get revealed(): boolean {
     return this._revealed;
   }
+  /** Player seeds mixed into the client seed so far. */
+  get playerSeeds(): readonly string[] {
+    return this._players;
+  }
+  /** Beacon round mixed into the client seed, if any. */
+  get beacon(): { round: number; output: string } | null {
+    return this._beacon ? { round: this._beacon[0], output: this._beacon[1] } : null;
+  }
 
-  /**
-   * Set the client seed (e.g. combined seeds sent by the players after they saw
-   * the commitment). Only allowed before the first draw.
-   */
+  private assertNoDraws(what: string): void {
+    if (this._count > 0) throw new Error(`${what} must be called before the first draw`);
+  }
+
+  /** Replace the client seed with a raw value (drops player seeds and beacon). Before the first draw only. */
   setClientSeed(seed: string): this {
-    if (this._count > 0) throw new Error('setClientSeed() must be called before the first draw');
+    this.assertNoDraws('setClientSeed()');
     assertClientSeed(seed);
+    this._players = [];
+    this._beacon = null;
     this._clientSeed = seed;
     return this;
   }
 
-  /** Combine several players' seeds into one client seed (order-independent). */
-  setPlayerSeeds(seeds: string[]): this {
-    const sorted = [...seeds].map(String).sort();
-    return this.setClientSeed(sorted.join('|').slice(0, 256));
+  /**
+   * Mix the seeds the players' apps sent (after they received the commitment) into
+   * the client seed. Every seed counts, whatever its length or order. Before the first draw only.
+   */
+  setPlayerSeeds(seeds: readonly string[]): this {
+    this.assertNoDraws('setPlayerSeeds()');
+    if (seeds.length > MAX_PLAYER_SEEDS) throw new RangeError(`At most ${MAX_PLAYER_SEEDS} player seeds`);
+    const next = seeds.map(String);
+    this._clientSeed = mixClientSeed(next, this._beacon);
+    this._players = next;
+    return this;
+  }
+
+  /** Add one player's seed (see setPlayerSeeds). */
+  addPlayerSeed(seed: string): this {
+    return this.setPlayerSeeds([...this._players, seed]);
   }
 
   // ------------------------------------------------------------ core
@@ -287,13 +330,15 @@ export class FairDice {
     if (this.game) p.g = this.game;
     if (this.meta) p.m = this.meta;
     p.t = this.createdAt;
+    if (this._players.length) p.p = [...this._players];
+    if (this._beacon) p.b = [this._beacon[0], this._beacon[1]];
     return p;
   }
 
   /** Resume a session from state() - e.g. after a server restart. */
   static restore(state: ProofV1, opts: Omit<FairDiceOptions, 'serverSeed' | 'clientSeed' | 'nonce' | 'game' | 'meta'> = {}): FairDice {
     const p = validateProof(state);
-    const fd = new FairDice({ ...opts, serverSeed: p.s, clientSeed: p.c, nonce: p.n, game: p.g, meta: p.m, keepHistory: opts.keepHistory ?? false });
+    const fd = new FairDice({ ...opts, serverSeed: p.s, clientSeed: p.c, playerSeeds: p.p, beacon: p.b, nonce: p.n, game: p.g, meta: p.m, keepHistory: opts.keepHistory ?? false });
     // replay the op log to rebuild counters (results are cheap to recompute)
     for (const [code, params, times] of p.o) for (let i = 0; i < times; i++) fd.draw(code, params);
     if (p.t) (fd as { createdAt: number }).createdAt = p.t;
@@ -326,19 +371,30 @@ export class FairDice {
 
   // ------------------------------------------------------------ optional online helpers
 
-  /** Timestamp the commitment on fairdice.ir (optional; proves it existed before the game). */
-  register(label?: string): Promise<CommitmentReceipt> {
-    return registerCommitment(this.commitment, { label: label ?? this.game, baseUrl: this.baseUrl });
+  /** Timestamp the commitment on fairdice.ir (proves the seed was locked at that time). Idempotent. */
+  async register(label?: string): Promise<CommitmentReceipt> {
+    if (!this._receipt) this._receipt = await registerCommitment(this.commitment, { label: label ?? this.game, baseUrl: this.baseUrl });
+    return this._receipt;
   }
 
   /**
-   * Use the next public beacon value as the client seed. Call AFTER register():
-   * the commitment is then provably older than the client seed, so the operator
-   * could not have searched for a favourable server seed.
+   * Mix a public beacon round into the client seed, for when no player can add a seed
+   * (scheduled events, tournaments) or as extra protection against a player colluding
+   * with the server. Registers the commitment first, then waits for the first round
+   * published after that timestamp (up to ~60 s), so anyone can check the seed was
+   * locked before the beacon value existed. Call after setPlayerSeeds(), before the first draw.
    */
-  async useBeacon(round: number | 'latest' = 'latest'): Promise<BeaconRound> {
-    const b = await getBeacon(round, { baseUrl: this.baseUrl });
-    this.setClientSeed(beaconSeed(b.round, b.output));
+  async useBeacon(round: number | 'next' = 'next'): Promise<BeaconRound> {
+    this.assertNoDraws('useBeacon()');
+    const receipt = await this.register();
+    const target = round === 'next' ? beaconRoundAfter(receipt.registeredAt) : round;
+    if (target < beaconRoundAfter(receipt.registeredAt)) {
+      throw new RangeError(`Beacon round ${target} is not after the commitment was registered (${receipt.registeredAt})`);
+    }
+    const b = await waitForBeacon(target, { baseUrl: this.baseUrl });
+    this.assertNoDraws('useBeacon()');
+    this._beacon = [b.round, b.output];
+    this._clientSeed = mixClientSeed(this._players, this._beacon);
     return b;
   }
 

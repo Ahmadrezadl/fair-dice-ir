@@ -1,12 +1,15 @@
 // fairdice.ir randomness beacon worker (runs under pm2 as "fairdice-beacon").
 //
 // Round r is due at unix time r*60. Its value is
-//   output_r = SHA-256("fairdice-beacon-v1|" + r + "|" + chainValue_r + "|" + (drandRandomness || "none"))
+//   output_r = SHA-256("fairdice-beacon-v1|" + r + "|" + chainValue_r + "|" + drandRandomness)
 // where
 //   chainValue_r = H^(L - i)(secretSeed), i = r - startRound + 1, H(x) = SHA-256 hex of the hex text x
 // so SHA-256(chainValue_r) == chainValue_(r-1): every value was fixed when the chain (and its anchor
 // H^L(seed)) was created, and drandRandomness is the League of Entropy round published at r*60,
-// which nobody can know in advance.
+// which nobody can know in advance. A round is never published without drand: the worker waits.
+// (Rounds published before v1.1 used "none" when drand was unreachable; verifiers flag them.)
+// Each chain is created, and its anchor published, about a week before its first round, and chains
+// never overlap, so the chain values cannot be chosen after a drand value is known.
 // Each round is signed with Ed25519 over "fairdice-beacon-v1|" + r + "|" + output.
 
 import pg from 'pg';
@@ -18,7 +21,7 @@ const CHECKPOINT = 1024;
 const DRAND_GENESIS = 1595431050; // drand mainnet "default" chain (30 s period)
 const DRAND_PERIOD = 30;
 const DRAND_HOSTS = ['https://api.drand.sh', 'https://api2.drand.sh', 'https://api3.drand.sh', 'https://drand.cloudflare.com'];
-const DRAND_GRACE_SECONDS = 300; // publish without drand only if it stays unreachable this long
+const PRECREATE_ROUNDS = Number(process.env.BEACON_PRECREATE_ROUNDS || 7 * 24 * 60); // announce the next chain a week ahead
 const MAX_BACKFILL_PER_TICK = 240;
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
@@ -64,27 +67,40 @@ function hashPow(chain, m) {
 
 const chainValue = (chain, round) => hashPow(chain, chain.length - (round - Number(chain.start_round) + 1));
 
+// Chains never overlap; if they ever did, the first announced one wins (verifiers use the same rule).
 async function activeChain(round) {
   const { rows } = await pool.query(
-    'SELECT * FROM beacon_chains WHERE start_round <= $1 AND start_round + length > $1 ORDER BY id DESC LIMIT 1',
+    'SELECT * FROM beacon_chains WHERE start_round <= $1 AND start_round + length > $1 ORDER BY id LIMIT 1',
     [round],
   );
-  if (rows.length) return rows[0];
-  return null;
+  return rows[0] ?? null;
 }
 
 async function createChain(startRound) {
+  // Stop before the next announced chain, if there is one, so chains never overlap.
+  const { rows: later } = await pool.query('SELECT min(start_round) AS s FROM beacon_chains WHERE start_round > $1', [startRound]);
+  const length = later[0].s === null ? CHAIN_LENGTH : Math.min(CHAIN_LENGTH, Number(later[0].s) - startRound);
   const seed = randomBytes(32).toString('hex');
-  const chain = { id: -1, secret_seed: seed, length: CHAIN_LENGTH, start_round: startRound };
+  const chain = { id: -1, secret_seed: seed, length, start_round: startRound };
   const anchor = buildCheckpoints(chain);
   const { rows } = await pool.query(
     'INSERT INTO beacon_chains (secret_seed, anchor, length, start_round) VALUES ($1, $2, $3, $4) RETURNING *',
-    [seed, anchor, CHAIN_LENGTH, startRound],
+    [seed, anchor, length, startRound],
   );
   checkpoints.set(rows[0].id, checkpoints.get(-1));
   checkpoints.delete(-1);
-  log(`beacon: new hash chain #${rows[0].id} from round ${startRound}, anchor ${anchor}`);
+  const late = startRound * ROUND_SECONDS < Date.now() / 1000;
+  log(`beacon: new hash chain #${rows[0].id} for rounds ${startRound}-${startRound + length - 1}, anchor ${anchor}${late ? ' (created late: its first rounds are not fixed in advance)' : ''}`);
   return rows[0];
+}
+
+/** Announce the chain after the current one well before it is needed. */
+async function ensureNextChain(round) {
+  const chain = await activeChain(round);
+  if (!chain) return;
+  const end = Number(chain.start_round) + chain.length; // first round after this chain
+  if (end - round > PRECREATE_ROUNDS) return;
+  if (!(await activeChain(end))) await createChain(end);
 }
 
 // ---------------------------------------------------------------- drand
@@ -107,21 +123,27 @@ async function fetchDrand(dr) {
 
 // ---------------------------------------------------------------- tick
 
+let lastWaitLog = 0;
 async function publish(round, chain) {
-  const nowSec = Date.now() / 1000;
   const time = round * ROUND_SECONDS;
   const dr = drandRoundAt(time);
-  let randomness = await fetchDrand(dr);
-  if (!randomness && nowSec - time < DRAND_GRACE_SECONDS) return false; // retry next tick
+  const randomness = await fetchDrand(dr);
+  if (!randomness) {
+    // Never publish without drand: the output would then be known to us in advance. Retry next tick.
+    if (Date.now() - lastWaitLog > 60_000 && Date.now() / 1000 - time > 30) {
+      lastWaitLog = Date.now();
+      log(`beacon: waiting for drand round ${dr} (beacon round ${round})`);
+    }
+    return false;
+  }
   const cv = chainValue(chain, round);
-  const output = sha(`fairdice-beacon-v1|${round}|${cv}|${randomness || 'none'}`);
+  const output = sha(`fairdice-beacon-v1|${round}|${cv}|${randomness}`);
   const signature = sign(null, Buffer.from(`fairdice-beacon-v1|${round}|${output}`, 'utf8'), await key()).toString('hex');
   await pool.query(
     `INSERT INTO beacon_rounds (round, chain_id, chain_index, time, chain_value, drand_round, drand_randomness, output, signature)
      VALUES ($1, $2, $3, to_timestamp($4), $5, $6, $7, $8, $9) ON CONFLICT (round) DO NOTHING`,
-    [round, chain.id, round - Number(chain.start_round) + 1, time, cv, randomness ? dr : null, randomness, output, signature],
+    [round, chain.id, round - Number(chain.start_round) + 1, time, cv, dr, randomness, output, signature],
   );
-  if (!randomness) log(`beacon: round ${round} published WITHOUT drand (unreachable)`);
   return true;
 }
 
@@ -143,6 +165,7 @@ async function tick() {
       n++;
     }
     if (n > 1) log(`beacon: published ${n} rounds (up to ${next - 1})`);
+    await ensureNextChain(current);
   } catch (e) {
     log('beacon: tick failed', e.message);
   } finally {

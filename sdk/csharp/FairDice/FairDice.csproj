@@ -1,12 +1,32 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <PackageId>FairDice</PackageId>
-    <Version>1.0.0</Version>
-    <Description>Provably fair, seed-based dice, cards and lottery draws (FairDice protocol v1). Verify at https://fairdice.ir</Description>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RootNamespace>FairDiceIR</RootNamespace>
+    <AssemblyName>FairDice</AssemblyName>
+    <PackageId>FairDice</PackageId>
+    <Version>1.1.0</Version>
+    <Authors>fairdice.ir</Authors>
+    <Description>Provably fair, seed-based dice, cards and lottery draws for game servers and Unity clients. Offline, deterministic, and verifiable by anyone at https://fairdice.ir (FairDice protocol v1; identical results to the JavaScript and Python SDKs).</Description>
+    <PackageTags>provably-fair;dice;rng;random;backgammon;cards;shuffle;lottery;unity;commit-reveal;verifiable</PackageTags>
+    <PackageProjectUrl>https://fairdice.ir/docs</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Ahmadrezadl/fair-dice-ir</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="icon.png" Pack="true" PackagePath="\" />
+  </ItemGroup>
 </Project>

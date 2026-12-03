@@ -8,8 +8,8 @@
     "apps/*"
   ],
   "scripts": {
-    "build:sdk": "npm run build -w fairdice",
-    "test:sdk": "npm run test -w fairdice",
+    "build:sdk": "npm run build -w fairdice-ir",
+    "test:sdk": "npm run test -w fairdice-ir",
     "build:web": "npm run build -w @fairdice/web",
     "build": "npm run build:sdk && npm run build:web",
     "dev": "npm run dev -w @fairdice/web",

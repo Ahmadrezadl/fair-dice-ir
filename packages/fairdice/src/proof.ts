@@ -30,6 +30,10 @@ export interface ProofV1 {
   m?: Meta;
   /** optional unix time (seconds) the session was created */
   t?: number;
+  /** optional player seeds; when present (or b is), c must equal mixClientSeed(p, b) */
+  p?: string[];
+  /** optional public beacon round mixed into the client seed: [round, output] */
+  b?: [number, string];
 }
 
 export interface Draw {
@@ -55,7 +59,9 @@ export function assertClientSeed(seed: string): void {
   }
 }
 
-/** SHA-256 of the server seed's hex text. Publish this before the game starts. */
+export const MAX_PLAYER_SEEDS = 64;
+
+/** SHA-256 of the server seed's hex text: the fingerprint that locks the seed before the game. */
 export function commitmentOf(serverSeed: string): string {
   return toHex(sha256(utf8(serverSeed)));
 }
@@ -77,6 +83,32 @@ export function logCount(log: LogEntry[]): number {
   let n = 0;
   for (const e of log) n += e[2];
   return n;
+}
+
+// ---------------------------------------------------------------- mixed client seeds
+
+/**
+ * Combine player seeds and an optional beacon round into one client seed.
+ *
+ *   hashes = sort(SHA-256 hex of each player seed)
+ *   c = "mix:" + SHA-256 hex of ("fairdice-mix-v1|" + hashes.join(",") + "|" + (beacon ? round + ":" + output : ""))
+ *
+ * Every seed counts no matter how long it is or the order it arrived in, and the
+ * result is always a 68-character client seed.
+ */
+export function mixClientSeed(playerSeeds: readonly string[], beacon?: readonly [number, string] | null): string {
+  if (playerSeeds.length > MAX_PLAYER_SEEDS) throw new RangeError(`At most ${MAX_PLAYER_SEEDS} player seeds`);
+  for (const s of playerSeeds) assertClientSeed(s);
+  if (beacon) assertBeaconRef(beacon);
+  const hashes = playerSeeds.map((s) => toHex(sha256(utf8(s)))).sort();
+  const input = `fairdice-mix-v1|${hashes.join(',')}|${beacon ? `${beacon[0]}:${beacon[1]}` : ''}`;
+  return 'mix:' + toHex(sha256(utf8(input)));
+}
+
+function assertBeaconRef(b: unknown): void {
+  if (!Array.isArray(b) || b.length !== 2 || !Number.isSafeInteger(b[0]) || (b[0] as number) < 0 || typeof b[1] !== 'string' || !SEED_RE.test(b[1])) {
+    throw new TypeError('b must be [round, 64-hex beacon output]');
+  }
 }
 
 // ---------------------------------------------------------------- token
@@ -131,13 +163,21 @@ export function validateProof(raw: unknown): ProofV1 {
     }
   }
   if (p.t !== undefined && !Number.isSafeInteger(p.t)) throw new TypeError('t must be unix seconds');
+  if (p.p !== undefined) {
+    if (!Array.isArray(p.p) || p.p.length < 1 || p.p.length > MAX_PLAYER_SEEDS) throw new TypeError(`p must be a list of 1..${MAX_PLAYER_SEEDS} player seeds`);
+    for (const x of p.p) assertClientSeed(x as string);
+  }
+  if (p.b !== undefined) assertBeaconRef(p.b);
+  if ((p.p !== undefined || p.b !== undefined) && p.c !== mixClientSeed((p.p as string[]) ?? [], p.b as [number, string] | undefined)) {
+    throw new TypeError('c does not match the player seeds and beacon round in the proof');
+  }
   return p as unknown as ProofV1;
 }
 
 // ---------------------------------------------------------------- verification
 
 export interface VerifyOptions {
-  /** commitment the player saw before the game; checked against SHA-256(serverSeed) */
+  /** commitment received before the game; checked against SHA-256(serverSeed) */
   expectedCommitment?: string;
   /** cap on random values to recompute (default 5,000,000) */
   maxWork?: number;
@@ -151,6 +191,10 @@ export interface VerifyResult {
   count: number;
   firstNonce: number;
   draws: Draw[];
+  /** player seeds mixed into the client seed (empty when none) */
+  playerSeeds: string[];
+  /** public beacon round mixed into the client seed, if any */
+  beacon: { round: number; output: string } | null;
 }
 
 /** Iterate over every draw of a proof, in order. */
@@ -187,12 +231,14 @@ export function verify(tokenOrProof: string | ProofV1, opts: VerifyOptions = {})
     count: draws.length,
     firstNonce: proof.n,
     draws,
+    playerSeeds: proof.p ? [...proof.p] : [],
+    beacon: proof.b ? { round: proof.b[0], output: proof.b[1] } : parseBeaconSeed(proof.c),
   };
 }
 
 // ---------------------------------------------------------------- beacon-derived client seeds
 
-/** Client seeds of the form "fdb:<round>:<output>" come from the fairdice.ir public beacon. */
+/** Legacy client seeds of the form "fdb:<round>:<output>" (new sessions use the b field instead). */
 export function parseBeaconSeed(clientSeed: string): { round: number; output: string } | null {
   const m = /^fdb:(\d{1,15}):([0-9a-f]{64})$/.exec(clientSeed);
   return m ? { round: Number(m[1]), output: m[2] } : null;

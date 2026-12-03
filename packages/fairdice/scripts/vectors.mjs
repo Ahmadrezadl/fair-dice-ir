@@ -35,11 +35,31 @@ rv.proof.t = 1764720000; // fixed for reproducibility
 const token = F.encodeToken(rv.proof);
 const tokens = [{ token, proof: rv.proof, results: F.verify(token).draws.map((d) => d.result) }];
 
+// mixed client seeds (player seeds + optional beacon round)
+const beacon = [29937700, '5e'.repeat(32)];
+const mixCases = [
+  [['alice-seed', 'bob-seed'], null],
+  [['bob-seed', 'alice-seed'], null],
+  [['only-one'], null],
+  [['x', 'x'], null],
+  [['سلام 🎲', 'a'.repeat(256), '0'], null],
+  [[], beacon],
+  [['p1', 'p2', 'p3'], beacon],
+];
+const mix = mixCases.map(([playerSeeds, b]) => ({ playerSeeds, beacon: b, clientSeed: F.mixClientSeed(playerSeeds, b) }));
+
+const fm = new F.FairDice({ serverSeed: seeds[2][0], game: 'Yatzy', dice: '5d6', playerSeeds: ['p1', 'p2', 'p3'], beacon });
+for (let i = 0; i < 6; i++) fm.roll();
+const rm = fm.reveal();
+rm.proof.t = 1764720000;
+const mixedToken = F.encodeToken(rm.proof);
+tokens.push({ token: mixedToken, proof: rm.proof, results: F.verify(mixedToken).draws.map((d) => d.result) });
+
 const stream = new F.ByteStream(new F.HmacSha256(F.utf8(seeds[0][0])), 'client', 0);
 const streamBytes = F.toHex(new Uint8Array(Array.from({ length: 96 }, () => stream.byte())));
 
 writeFileSync(
   new URL('../../../spec/test-vectors.json', import.meta.url),
-  JSON.stringify({ protocol: 1, generatedBy: 'fairdice-js 1.0.0', stream: { serverSeed: seeds[0][0], clientSeed: 'client', nonce: 0, bytes: streamBytes }, commitments, draws, tokens }, null, 1) + '\n',
+  JSON.stringify({ protocol: 1, generatedBy: 'fairdice-js 1.1.0', stream: { serverSeed: seeds[0][0], clientSeed: 'client', nonce: 0, bytes: streamBytes }, commitments, mix, draws, tokens }, null, 1) + '\n',
 );
 console.log(`wrote ${draws.length} draw vectors`);

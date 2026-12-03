@@ -1,8 +1,11 @@
 export { FairDice, type FairDiceOptions, type Reveal } from './fairdice.js';
+export { FairDicePlayer, type PlayerCheck, type PlayerState } from './player.js';
 export {
   PROTOCOL_VERSION,
   DEFAULT_BASE_URL,
+  MAX_PLAYER_SEEDS,
   commitmentOf,
+  mixClientSeed,
   computeDraw,
   encodeToken,
   decodeToken,
@@ -51,6 +54,9 @@ export {
   registerCommitment,
   getCommitment,
   getBeacon,
+  waitForBeacon,
+  beaconRoundAfter,
+  BEACON_ROUND_SECONDS,
   shortenToken,
   type OnlineOptions,
   type CommitmentReceipt,

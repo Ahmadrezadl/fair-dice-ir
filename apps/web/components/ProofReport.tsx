@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Download, Eye, Link2 } from 'lucide-react';
-import { describeOp, parseBeaconSeed, verify, type VerifyResult } from 'fairdice';
+import { describeOp, verify, type VerifyResult } from 'fairdice-ir';
 import { fmt, fmtTime, useI18n } from './I18n';
 import { ResultView } from './Results';
 import { CopyButton, HashBox } from './Copy';
@@ -111,14 +111,19 @@ export function ProofReport({ token }: { token: string }) {
     }
   }, [token]);
   const v = res.v;
-  const bseed = v ? parseBeaconSeed(v.proof.c) : null;
+  // A public draw: the server seed is itself a beacon output (metadata names the draw and round).
+  const drawRound = v && typeof v.proof.m?.draw === 'string' && typeof v.proof.m?.round === 'number' ? (v.proof.m.round as number) : null;
+  const bseed = v ? (v.beacon ?? (drawRound !== null ? { round: drawRound, output: v.proof.s } : null)) : null;
+  const isDraw = drawRound !== null && !v?.beacon;
 
   useEffect(() => {
     if (!v) return;
-    fetch(`/api/commitments/${v.commitment}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then(setReceipt)
-      .catch(() => setReceipt(null));
+    if (!isDraw) {
+      fetch(`/api/commitments/${v.commitment}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(setReceipt)
+        .catch(() => setReceipt(null));
+    }
     if (bseed) {
       fetch(`/api/beacon/${bseed.round}`)
         .then((r) => (r.ok ? r.json() : null))
@@ -142,7 +147,11 @@ export function ProofReport({ token }: { token: string }) {
 
   const url = typeof window !== 'undefined' ? window.location.origin + '/v/' + token : '/v/' + token;
   const beaconOk = beacon ? beacon.output === bseed?.output : false;
-  const orderOk = beacon && receipt ? new Date(receipt.registeredAt) < new Date(beacon.time) : false;
+  // The commitment must be timestamped before the beacon round was due, or the operator could have known the dice.
+  const order: 'pending' | 'ok' | 'late' | 'none' =
+    !bseed || isDraw ? 'ok' : receipt === undefined ? 'pending' : receipt === null ? 'none' : new Date(receipt.registeredAt).getTime() < bseed.round * 60_000 ? 'ok' : 'late';
+  const beaconState = beacon === undefined ? 'pending' : !beaconOk || order === 'late' ? 'bad' : order === 'none' ? 'warn' : order === 'pending' ? 'pending' : 'ok';
+  const noInput = !v.playerSeeds.length && !bseed;
   const exp = expected.trim().toLowerCase();
 
   const download = () => {
@@ -163,13 +172,22 @@ export function ProofReport({ token }: { token: string }) {
     {
       label: 'JavaScript',
       lang: 'js',
-      code: `import { verify } from 'fairdice';   // or https://fairdice.ir/sdk/fairdice.mjs\n\nconst v = verify('${shortTok}');\nconsole.log(v.commitment);          // ${v.commitment.slice(0, 16)}...\nconsole.log(v.draws.map((d) => d.result));`,
+      code: `import { verify } from 'fairdice-ir';   // or https://fairdice.ir/sdk/fairdice.mjs\n\nconst v = verify('${shortTok}');\nconsole.log(v.commitment);          // ${v.commitment.slice(0, 16)}...\nconsole.log(v.draws.map((d) => d.result));`,
     },
     {
       label: 'Python',
       lang: 'python',
       code: `import fairdice   # https://fairdice.ir/sdk/fairdice.py\n\nv = fairdice.verify("${shortTok}")\nprint(v["commitment"])             # ${v.commitment.slice(0, 16)}...\nprint([d["result"] for d in v["draws"]])`,
     },
+    ...(v.proof.p || v.proof.b
+      ? [
+          {
+            label: t.verify.mixTab,
+            lang: 'js',
+            code: `// client seed = the player seeds${v.proof.b ? ' and the beacon round' : ''} listed in the proof\nc = "mix:" + SHA256("fairdice-mix-v1|"\n      + sort(p.map(seed => SHA256(seed))).join(",")\n      + "|" + ${v.proof.b ? '(round + ":" + beaconOutput)' : '""'})\n// = "${v.proof.c.slice(0, 20)}..."`,
+          },
+        ]
+      : []),
     {
       label: 'Formula',
       lang: 'js',
@@ -212,13 +230,40 @@ export function ProofReport({ token }: { token: string }) {
             <CheckItem state="ok" title={t.verify.check1}>
               {t.verify.check1Body}
             </CheckItem>
-            <CheckItem state="ok" title={t.verify.check2}>
-              {t.verify.check2Body}
-              <div style={{ marginTop: 8 }}>
-                <HashBox value={v.commitment} />
-              </div>
-            </CheckItem>
-            {receipt === undefined ? (
+            {isDraw ? (
+              <CheckItem state={beacon === undefined ? 'pending' : beaconOk ? 'ok' : 'bad'} title={t.verify.checkDraw}>
+                {beacon === undefined ? t.common.loading : beaconOk ? fmt(t.verify.checkDrawBody, { round: bseed!.round, time: fmtTime(beacon!.time, locale) }) : t.verify.check4Mismatch}
+                <div style={{ marginTop: 6 }}>
+                  <Link href={`/d/${String(v.proof.m!.draw)}`}>{t.verify.openDraw}</Link>
+                </div>
+              </CheckItem>
+            ) : (
+              <CheckItem state="ok" title={t.verify.check2}>
+                {t.verify.check2Body}
+                <div style={{ marginTop: 8 }}>
+                  <HashBox value={v.commitment} />
+                </div>
+              </CheckItem>
+            )}
+            {v.playerSeeds.length > 0 && (
+              <CheckItem state="ok" title={t.verify.checkPlayers}>
+                {fmt(t.verify.checkPlayersBody, { n: v.playerSeeds.length })}
+                <details className="advanced" style={{ marginTop: 6 }}>
+                  <summary>{t.verify.showSeeds}</summary>
+                  <div className="stack stack-sm" style={{ marginTop: 6 }}>
+                    {v.playerSeeds.map((ps, i) => (
+                      <HashBox key={i} value={ps} />
+                    ))}
+                  </div>
+                </details>
+              </CheckItem>
+            )}
+            {noInput && (
+              <CheckItem state="warn" title={t.verify.checkNoInput}>
+                {t.verify.checkNoInputBody}
+              </CheckItem>
+            )}
+            {isDraw ? null : receipt === undefined ? (
               <CheckItem state="pending" title={t.verify.check3}>
                 {t.common.loading}
               </CheckItem>
@@ -232,24 +277,33 @@ export function ProofReport({ token }: { token: string }) {
                 {t.verify.check3Missing}
               </CheckItem>
             )}
-            {bseed && (
-              <CheckItem state={beacon === undefined ? 'pending' : beaconOk ? 'ok' : 'bad'} title={t.verify.check4}>
-                {beacon === undefined
-                  ? t.common.loading
-                  : beaconOk
-                    ? fmt(t.verify.check4Body, { round: bseed.round, time: fmtTime(beacon!.time, locale) })
-                    : t.verify.check4Mismatch}
-                {beaconOk && orderOk && <div style={{ marginTop: 6, color: 'var(--emerald)' }}>{t.verify.check4Order}</div>}
+            {bseed && !isDraw && (
+              <CheckItem state={beaconState} title={t.verify.check4}>
+                {beacon === undefined ? (
+                  t.common.loading
+                ) : !beaconOk ? (
+                  t.verify.check4Mismatch
+                ) : (
+                  <>
+                    {fmt(t.verify.check4Body, { round: bseed.round, time: fmtTime(beacon!.time, locale) })}
+                    {order === 'ok' && <div style={{ marginTop: 6, color: 'var(--emerald)' }}>{t.verify.check4Order}</div>}
+                    {order === 'late' && <div style={{ marginTop: 6, color: '#ffb4ae' }}>{t.verify.check4Late}</div>}
+                    {order === 'none' && <div style={{ marginTop: 6, color: 'var(--gold-2)' }}>{fmt(t.verify.check4NoReceipt, { round: bseed.round })}</div>}
+                  </>
+                )}
               </CheckItem>
             )}
           </div>
-          <div className="sep" />
-          <div className="field">
-            <label>{t.verify.compareTitle}</label>
-            <span className="hint">{t.verify.compareBody}</span>
-            <input className="input mono" value={expected} onChange={(e) => setExpected(e.target.value)} placeholder={v.commitment.slice(0, 20) + '...'} />
-            {exp.length >= 8 && (exp === v.commitment || (exp.length < 64 && v.commitment.startsWith(exp)) ? <div className="ok-box">{t.verify.compareOk}</div> : <div className="error-box">{t.verify.compareBad}</div>)}
-          </div>
+          {!isDraw && (
+            <details className="advanced" style={{ marginTop: 16 }}>
+              <summary>{t.verify.compareTitle}</summary>
+              <div className="field" style={{ marginTop: 10 }}>
+                <span className="hint">{t.verify.compareBody}</span>
+                <input className="input mono" value={expected} onChange={(e) => setExpected(e.target.value)} placeholder={v.commitment.slice(0, 20) + '...'} />
+                {exp.length >= 8 && (exp === v.commitment || (exp.length < 64 && v.commitment.startsWith(exp)) ? <div className="ok-box">{t.verify.compareOk}</div> : <div className="error-box">{t.verify.compareBad}</div>)}
+              </div>
+            </details>
+          )}
         </div>
 
         <DiceStats v={v} />
@@ -306,6 +360,20 @@ export function ProofReport({ token }: { token: string }) {
               <span className="muted">{t.common.firstNonce}</span>
               <span className="mono">{v.firstNonce}</span>
             </div>
+            {bseed && (
+              <div className="row row-between small">
+                <span className="muted">{t.rooms.beaconRound}</span>
+                <Link href={`/beacon/${bseed.round}`} className="mono">
+                  #{bseed.round}
+                </Link>
+              </div>
+            )}
+            {v.playerSeeds.length > 0 && (
+              <div className="row row-between small">
+                <span className="muted">{t.verify.checkPlayers}</span>
+                <span className="mono">{v.playerSeeds.length}</span>
+              </div>
+            )}
           </dl>
         </div>
         <div className="card">

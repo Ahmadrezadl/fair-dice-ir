@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Eye, Sparkles, Users } from 'lucide-react';
-import { describeOp, type OpParams } from 'fairdice';
+import { describeOp, type OpParams } from 'fairdice-ir';
 import { fmt, fmtTime, useI18n } from '@/components/I18n';
 import { ResultView } from '@/components/Results';
 import { CopyButton, HashBox } from '@/components/Copy';
@@ -11,9 +11,12 @@ import { QR } from '@/components/QR';
 interface Epoch {
   epoch: number;
   commitment: string;
-  clientSeed: string;
+  clientSeed: string | null;
   nextNonce: number;
   startedAt: string;
+  beaconRound: number | null;
+  sealed: boolean;
+  readyAt: string | null;
   revealedAt: string | null;
   token: string | null;
 }
@@ -39,6 +42,15 @@ interface Room {
 }
 
 const QUICK = ['backgammon', 'd6', 'yatzy', 'd20', 'd100', 'coin'];
+
+function SecondsLeft({ to }: { to: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const i = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(i);
+  }, []);
+  return <>{Math.max(0, Math.ceil((new Date(to).getTime() - now) / 1000))}</>;
+}
 
 export function RoomClient({ id }: { id: string }) {
   const { t, locale } = useI18n();
@@ -107,6 +119,7 @@ export function RoomClient({ id }: { id: string }) {
     try {
       const r = await fetch(`/api/rooms/${id}/roll`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: name, ...body }) });
       const j = await r.json();
+      if (r.status === 409 && j.sealing) return void (await poll());
       if (!r.ok) throw new Error(j.error);
       await poll();
     } catch (e) {
@@ -142,6 +155,8 @@ export function RoomClient({ id }: { id: string }) {
   }
 
   const current = room?.epochs.find((e) => e.epoch === room.epoch);
+  const sealing = !!current && !current.sealed;
+  const locked = busy || !room || !name || sealing;
   const latestRoll = [...events].reverse().find((e) => e.kind === 'roll');
   const actors = Array.from(new Set(events.filter((e) => e.kind === 'roll').map((e) => e.actor))).slice(-12);
   const invite = typeof window !== 'undefined' ? `${window.location.origin}/r/${id}` : `/r/${id}`;
@@ -198,14 +213,19 @@ export function RoomClient({ id }: { id: string }) {
               </div>
 
               {error && <div className="error-box" style={{ marginTop: 12 }}>{error}</div>}
+              {sealing && current?.readyAt && (
+                <div className="warn-box" style={{ marginTop: 12 }}>
+                  {fmt(t.rooms.sealing, { round: current.beaconRound ?? '' })} <span className="mono"><SecondsLeft to={current.readyAt} />s</span>
+                </div>
+              )}
 
-              <button className="btn btn-primary btn-lg btn-block" style={{ marginTop: 16 }} disabled={busy || !room || !name} onClick={() => send({ preset: room!.preset })}>
+              <button className="btn btn-primary btn-lg btn-block" style={{ marginTop: 16 }} disabled={locked} onClick={() => send({ preset: room!.preset })}>
                 <Sparkles /> {t.rooms.rollBtn} · {room ? presetName(room.preset) : ''}
               </button>
 
               <div className="row" style={{ marginTop: 12, gap: 8 }}>
                 {QUICK.filter((p) => p !== room?.preset).map((p) => (
-                  <button key={p} className="btn btn-ghost btn-sm" disabled={busy || !name} onClick={() => send({ preset: p })}>
+                  <button key={p} className="btn btn-ghost btn-sm" disabled={locked} onClick={() => send({ preset: p })}>
                     {presetName(p)}
                   </button>
                 ))}
@@ -219,7 +239,7 @@ export function RoomClient({ id }: { id: string }) {
                     <input className="input" type="number" min={1} max={20} value={custom.count} onChange={(e) => setCustom({ ...custom, count: Number(e.target.value) })} aria-label={t.roll.count} />
                     <span className="muted">d</span>
                     <input className="input" type="number" min={2} max={1000} value={custom.sides} onChange={(e) => setCustom({ ...custom, sides: Number(e.target.value) })} aria-label={t.roll.sides} />
-                    <button className="btn btn-ghost" disabled={busy || !name} onClick={() => send({ dice: custom })}>
+                    <button className="btn btn-ghost" disabled={locked} onClick={() => send({ dice: custom })}>
                       {t.rooms.rollBtn}
                     </button>
                   </div>
@@ -230,7 +250,7 @@ export function RoomClient({ id }: { id: string }) {
                     <input className="input" value={pickNames} onChange={(e) => setPickNames(e.target.value)} placeholder={actors.length ? actors.join(', ') : 'Sara, Reza'} />
                     <button
                       className="btn btn-ghost"
-                      disabled={busy || !name}
+                      disabled={locked}
                       onClick={() => send({ pick: (pickNames || actors.join(',')).split(/[,\n،]/).map((s) => s.trim()).filter(Boolean) })}
                     >
                       <Users />
@@ -306,9 +326,17 @@ export function RoomClient({ id }: { id: string }) {
                     <label>{t.common.commitment}</label>
                     <HashBox value={current.commitment} />
                   </div>
+                  {current.beaconRound !== null && (
+                    <div className="row row-between small">
+                      <span className="muted">{t.rooms.beaconRound}</span>
+                      <Link href={`/beacon/${current.beaconRound}`} className="mono">
+                        #{current.beaconRound}
+                      </Link>
+                    </div>
+                  )}
                   <div className="field">
                     <label>{t.common.clientSeed}</label>
-                    <HashBox value={current.clientSeed} />
+                    <HashBox value={current.clientSeed ?? t.rooms.clientSeedPending} muted={!current.clientSeed} />
                   </div>
                   <div className="field">
                     <label>{t.common.serverSeed}</label>

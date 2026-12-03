@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fairdice"
+version = "1.1.0"
+description = "Provably fair, seed-based dice, cards and lottery draws for game servers and player apps, verifiable at fairdice.ir"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "fairdice.ir" }]
+keywords = ["provably fair", "dice", "rng", "backgammon", "cards", "shuffle", "lottery", "commit-reveal", "verifiable", "game"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Games/Entertainment",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://fairdice.ir"
+Documentation = "https://fairdice.ir/docs"
+Source = "https://github.com/Ahmadrezadl/fair-dice-ir"
+Issues = "https://github.com/Ahmadrezadl/fair-dice-ir/issues"
+
+[tool.setuptools]
+py-modules = ["fairdice"]

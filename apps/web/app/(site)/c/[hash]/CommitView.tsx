@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Stamp } from 'lucide-react';
-import { commitmentOf } from 'fairdice';
+import { commitmentOf } from 'fairdice-ir';
 import { fmtTime, useI18n } from '@/components/I18n';
 import { HashBox } from '@/components/Copy';
 import { CheckItem } from '@/components/Seal';

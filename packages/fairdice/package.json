@@ -1,7 +1,7 @@
 {
-  "name": "fairdice",
-  "version": "1.0.0",
-  "description": "Provably fair, seed-based dice, cards and lottery draws for game servers. Offline, zero dependencies, verifiable at fairdice.ir.",
+  "name": "fairdice-ir",
+  "version": "1.1.0",
+  "description": "Provably fair, seed-based dice, cards and lottery draws for game servers and player apps. Offline, zero dependencies, verifiable at fairdice.ir.",
   "keywords": [
     "provably fair",
     "dice",
@@ -12,7 +12,10 @@
     "shuffle",
     "lottery",
     "commit-reveal",
-    "verifiable"
+    "verifiable",
+    "game",
+    "gambling",
+    "provably-fair"
   ],
   "homepage": "https://fairdice.ir/docs",
   "repository": {
@@ -34,7 +37,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "sideEffects": false,
   "scripts": {
@@ -48,5 +52,9 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "author": "fairdice.ir",
+  "bugs": {
+    "url": "https://github.com/Ahmadrezadl/fair-dice-ir/issues"
   }
 }

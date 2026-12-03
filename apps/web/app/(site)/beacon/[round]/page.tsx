@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { getDict } from '@/lib/locale';
-import { beaconInfo, getRound, roundTime } from '@/lib/beacon';
+import { beaconInfo, chainStatus, getRound, roundTime } from '@/lib/beacon';
 import { RoundVerify } from './RoundVerify';
 
 export const dynamic = 'force-dynamic';
@@ -33,7 +33,13 @@ export default async function RoundPage({ params }: { params: Promise<{ round: s
             {Number.isSafeInteger(round) && <p className="small dim">{roundTime(round).toISOString()}</p>}
           </div>
         ) : (
-          <RoundVerify round={r} prevChainValue={prev && prev.chainId === r.chainId ? prev.chainValue : null} anchor={chain && chain.startRound === r.round ? chain.anchor : null} publicKey={info?.publicKey ?? ''} />
+          <RoundVerify
+            round={r}
+            prevChainValue={prev && prev.chainId === r.chainId ? prev.chainValue : null}
+            anchor={chain && chain.startRound === r.round ? chain.anchor : null}
+            publicKey={info?.publicKey ?? ''}
+            chain={chain ? { id: chain.id, announcedAt: chain.announcedAt, status: chainStatus(r.round, r.chainId, info!.chains) } : null}
+          />
         )}
       </div>
     </section>

@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { fromHex, sha256, toHex, utf8 } from 'fairdice';
-import { fmtTime, useI18n } from '@/components/I18n';
+import { fromHex, sha256, toHex, utf8 } from 'fairdice-ir';
+import { fmt, fmtTime, useI18n } from '@/components/I18n';
 import { HashBox } from '@/components/Copy';
 import { CheckItem, type SealState } from '@/components/Seal';
 import type { BeaconRound } from '@/lib/beacon';
@@ -10,7 +10,25 @@ const H = (s: string) => toHex(sha256(utf8(s)));
 // WebCrypto wants ArrayBuffer-backed views; copy to satisfy TS 5.7+ typing.
 const buf = (u: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(u);
 
-export function RoundVerify({ round: r, prevChainValue, anchor, publicKey }: { round: BeaconRound; prevChainValue: string | null; anchor: string | null; publicKey: string }) {
+interface ChainInfo {
+  id: number;
+  announcedAt: string;
+  status: 'ok' | 'late' | 'overlap' | 'unknown';
+}
+
+export function RoundVerify({
+  round: r,
+  prevChainValue,
+  anchor,
+  publicKey,
+  chain,
+}: {
+  round: BeaconRound;
+  prevChainValue: string | null;
+  anchor: string | null;
+  publicKey: string;
+  chain: ChainInfo | null;
+}) {
   const { t, locale } = useI18n();
   const [drand, setDrand] = useState<SealState>('pending');
   const [sig, setSig] = useState<SealState>('pending');
@@ -73,9 +91,22 @@ export function RoundVerify({ round: r, prevChainValue, anchor, publicKey }: { r
               {anchor && !prevChainValue ? `SHA-256(chainValue) = ${t.beacon.anchor}` : t.beacon.checkChainOk}
             </CheckItem>
           )}
-          {r.drandRound && (
+          {chain && (
+            <CheckItem state={chain.status === 'ok' ? 'ok' : 'bad'} title={t.beacon.checkAnnounced}>
+              {chain.status === 'ok'
+                ? fmt(t.beacon.checkAnnouncedOk, { id: chain.id, time: fmtTime(chain.announcedAt, locale) })
+                : chain.status === 'overlap'
+                  ? t.beacon.checkAnnouncedOverlap
+                  : fmt(t.beacon.checkAnnouncedLate, { id: chain.id, time: fmtTime(chain.announcedAt, locale) })}
+            </CheckItem>
+          )}
+          {r.drandRound ? (
             <CheckItem state={drand} title={t.beacon.checkDrand}>
               {drand === 'ok' ? t.beacon.checkDrandOk : `api.drand.sh/public/${r.drandRound}`}
+            </CheckItem>
+          ) : (
+            <CheckItem state="bad" title={t.beacon.checkDrand}>
+              {t.beacon.noDrand}
             </CheckItem>
           )}
           <CheckItem state={sig} title={t.beacon.checkSig}>

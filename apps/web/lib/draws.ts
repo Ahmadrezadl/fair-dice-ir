@@ -9,6 +9,7 @@ import {
   hashEntries,
   hashRange,
   normalizeEntries,
+  sortEntries,
   type DrawMode,
   type DrawSpec,
 } from './drawlogic';
@@ -40,6 +41,7 @@ type Row = {
   range_end: string | null;
   entry_count: string;
   entries_hash: string;
+  version: number;
   beacon_round: string;
   draw_at: Date;
   listed: boolean;
@@ -60,6 +62,7 @@ function toDto(r: Row, withEntries: boolean): DrawDTO {
     rangeStart: r.range_start === null ? null : Number(r.range_start),
     rangeEnd: r.range_end === null ? null : Number(r.range_end),
     entriesHash: r.entries_hash,
+    version: r.version === 2 ? 2 : 1,
     beaconRound: Number(r.beacon_round),
     drawAt: r.draw_at.toISOString(),
     createdAt: r.created_at.toISOString(),
@@ -88,7 +91,7 @@ async function complete(r: Row): Promise<Row> {
 }
 
 export async function getDraw(id: string, withEntries = true): Promise<DrawDTO | null> {
-  const cols = withEntries ? '*' : 'id, title, description, organizer, mode, pick, range_start, range_end, entry_count, entries_hash, beacon_round, draw_at, listed, created_at, result, completed_at';
+  const cols = withEntries ? '*' : 'id, title, description, organizer, mode, pick, range_start, range_end, entry_count, entries_hash, version, beacon_round, draw_at, listed, created_at, result, completed_at';
   const rows = await q<Row>(`SELECT ${cols} FROM draws WHERE id = $1`, [id]);
   if (!rows[0]) return null;
   const r = await complete(rows[0]);
@@ -98,7 +101,7 @@ export async function getDraw(id: string, withEntries = true): Promise<DrawDTO |
 
 export async function listDraws(limit = 24): Promise<DrawDTO[]> {
   const rows = await q<Row>(
-    'SELECT id, title, description, organizer, mode, pick, range_start, range_end, entry_count, entries_hash, beacon_round, draw_at, listed, created_at, result, completed_at FROM draws WHERE listed ORDER BY created_at DESC LIMIT $1',
+    'SELECT id, title, description, organizer, mode, pick, range_start, range_end, entry_count, entries_hash, version, beacon_round, draw_at, listed, created_at, result, completed_at FROM draws WHERE listed ORDER BY created_at DESC LIMIT $1',
     [limit],
   );
   const out: DrawDTO[] = [];
@@ -133,12 +136,13 @@ export async function createDraw(input: CreateDrawInput): Promise<{ draw?: DrawD
   let count: number;
   let entriesHash: string;
   if (typeof input.entries === 'string' || Array.isArray(input.entries)) {
-    entries = Array.isArray(input.entries) ? normalizeEntries(input.entries.map(String).join('\n')) : normalizeEntries(input.entries);
+    // Sorted, so the order of the list cannot be used to steer the result (draw version 2).
+    entries = sortEntries(Array.isArray(input.entries) ? normalizeEntries(input.entries.map(String).join('\n')) : normalizeEntries(input.entries));
     if (entries.length < 1) return { error: 'Add at least one entry' };
     if (entries.length > MAX_ENTRIES) return { error: `At most ${MAX_ENTRIES} entries` };
     if (entries.some((e) => e.length > MAX_ENTRY_LEN)) return { error: `Each entry must be at most ${MAX_ENTRY_LEN} characters` };
     count = entries.length;
-    entriesHash = hashEntries(entries);
+    entriesHash = hashEntries(entries, 2);
   } else {
     rangeStart = Number(input.rangeStart);
     rangeEnd = Number(input.rangeEnd);
@@ -170,8 +174,8 @@ export async function createDraw(input: CreateDrawInput): Promise<{ draw?: DrawD
 
   const id = shortId(8);
   await q(
-    `INSERT INTO draws (id, title, description, organizer, mode, pick, entries, range_start, range_end, entry_count, entries_hash, beacon_round, draw_at, listed)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    `INSERT INTO draws (id, title, description, organizer, mode, pick, entries, range_start, range_end, entry_count, entries_hash, beacon_round, draw_at, listed, version)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,2)`,
     [
       id,
       title,

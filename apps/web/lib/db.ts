@@ -13,6 +13,11 @@ export function db(): pg.Pool {
   return g.__fdPool;
 }
 
+/** Anything that can run a query: the pool, or a client inside a transaction. */
+export interface Queryable {
+  query<T extends pg.QueryResultRow = pg.QueryResultRow>(sql: string, params?: unknown[]): Promise<pg.QueryResult<T>>;
+}
+
 export async function q<T extends pg.QueryResultRow = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
   const r = await db().query<T>(sql, params);
   return r.rows;

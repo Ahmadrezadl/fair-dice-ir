@@ -1,10 +1,10 @@
-export type SealState = 'ok' | 'bad' | 'pending';
+export type SealState = 'ok' | 'bad' | 'pending' | 'warn';
 
-const SRC: Record<SealState, string> = { ok: '/art/seal-verified.webp', bad: '/art/seal-failed.webp', pending: '/art/seal-pending.webp' };
+const SRC: Record<SealState, string> = { ok: '/art/seal-verified.webp', bad: '/art/seal-failed.webp', pending: '/art/seal-pending.webp', warn: '/art/seal-pending.webp' };
 
 export function CheckItem({ state, title, children }: { state: SealState; title: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className={`check-item ${state === 'ok' ? 'ok' : state === 'bad' ? 'bad' : ''}`}>
+    <div className={`check-item ${state === 'pending' ? '' : state}`}>
       <img src={SRC[state]} alt={state} width={52} height={52} />
       <div style={{ minWidth: 0 }}>
         <h4>{title}</h4>

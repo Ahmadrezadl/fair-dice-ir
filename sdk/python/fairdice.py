@@ -8,10 +8,11 @@ proofs made here verify on https://fairdice.ir and vice versa.
     from fairdice import FairDice
 
     fd = FairDice(dice="2d6", game="Backgammon")
-    print(fd.commitment)      # show players before the game
-    fd.roll()                 # [3, 5]  - offline, no API calls
+    send_to_apps(fd.commitment)       # silently, at match start
+    fd.add_player_seed(seed_from_app) # FairDicePlayer.join() in each player's app
+    fd.roll()                         # [3, 5]  - offline, no API calls
     ...
-    print(fd.url())           # https://fairdice.ir/v/<token>  (reveals the seed)
+    print(fd.url())                   # https://fairdice.ir/v/<token>  (reveals the seed)
 """
 
 from __future__ import annotations
@@ -23,13 +24,16 @@ import json
 import re
 import secrets
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 __all__ = [
-    "FairDice", "ByteStream", "commitment_of", "compute_draw", "build_deck",
-    "encode_token", "decode_token", "verify", "replay", "PRESETS",
+    "FairDice", "FairDicePlayer", "ByteStream", "commitment_of", "compute_draw", "build_deck",
+    "mix_client_seed", "encode_token", "decode_token", "verify", "replay", "PRESETS",
+    "register_commitment", "get_beacon", "wait_for_beacon", "beacon_round_after",
 ]
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 DEFAULT_BASE_URL = "https://fairdice.ir"
 TWO_32 = 4294967296
@@ -37,6 +41,8 @@ MAX_COUNT = 10000
 MAX_DECK = 100000
 MAX_PICK = 100000
 SEED_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_PLAYER_SEEDS = 64
+BEACON_ROUND_SECONDS = 60
 
 Item = Union[str, int]
 
@@ -263,6 +269,34 @@ def commitment_of(server_seed: str) -> str:
     return hashlib.sha256(server_seed.encode("utf-8")).hexdigest()
 
 
+def _check_client_seed(seed: Any, name: str = "client seed") -> None:
+    if not isinstance(seed, str) or not 1 <= len(seed) <= 256:
+        raise ValueError(f"{name} must be a 1..256 char string")
+
+
+def _check_beacon_ref(b: Any) -> None:
+    if (not isinstance(b, (list, tuple)) or len(b) != 2 or not _is_int(b[0]) or b[0] < 0
+            or not isinstance(b[1], str) or not SEED_RE.match(b[1])):
+        raise ValueError("b must be [round, 64-hex beacon output]")
+
+
+def mix_client_seed(player_seeds: Sequence[str], beacon: Optional[Sequence[Any]] = None) -> str:
+    """Combine player seeds and an optional beacon round [round, output] into one client seed.
+
+    hashes = sorted(sha256_hex(seed) for seed in player_seeds)
+    "mix:" + sha256_hex("fairdice-mix-v1|" + ",".join(hashes) + "|" + (f"{round}:{output}" if beacon else ""))
+    """
+    if len(player_seeds) > MAX_PLAYER_SEEDS:
+        raise ValueError(f"at most {MAX_PLAYER_SEEDS} player seeds")
+    for x in player_seeds:
+        _check_client_seed(x, "player seed")
+    if beacon is not None:
+        _check_beacon_ref(beacon)
+    hashes = sorted(hashlib.sha256(x.encode("utf-8")).hexdigest() for x in player_seeds)
+    tail = f"{beacon[0]}:{beacon[1]}" if beacon is not None else ""
+    return "mix:" + hashlib.sha256(f"fairdice-mix-v1|{','.join(hashes)}|{tail}".encode("utf-8")).hexdigest()
+
+
 def compute_draw(server_seed: str, client_seed: str, nonce: int, code: str, params: list) -> Any:
     validate_op(code, params)
     return execute_op(ByteStream(server_seed, client_seed, nonce), code, params)
@@ -306,6 +340,15 @@ def validate_proof(p: dict) -> None:
         if not isinstance(e, list) or len(e) != 3 or not _is_int(e[2]) or e[2] < 1:
             raise ValueError("op log entries must be [code, params, times]")
         validate_op(e[0], e[1])
+    if "p" in p:
+        if not isinstance(p["p"], list) or not 1 <= len(p["p"]) <= MAX_PLAYER_SEEDS:
+            raise ValueError(f"p must be a list of 1..{MAX_PLAYER_SEEDS} player seeds")
+        for x in p["p"]:
+            _check_client_seed(x, "player seed")
+    if "b" in p:
+        _check_beacon_ref(p["b"])
+    if ("p" in p or "b" in p) and p["c"] != mix_client_seed(p.get("p", []), p.get("b")):
+        raise ValueError("c does not match the player seeds and beacon round in the proof")
 
 
 def replay(proof: dict) -> Iterator[dict]:
@@ -329,7 +372,64 @@ def verify(token_or_proof: Union[str, dict], expected_commitment: Optional[str] 
         "commitment_matches": None if expected_commitment is None else expected_commitment.strip().lower() == commitment,
         "count": len(draws),
         "draws": draws,
+        "player_seeds": list(proof.get("p", [])),
+        "beacon": {"round": proof["b"][0], "output": proof["b"][1]} if "b" in proof else None,
     }
+
+
+# --------------------------------------------------------------------- online helpers (optional)
+
+def _http(base_url: str, path: str, body: Optional[dict] = None, timeout: float = 15) -> Tuple[int, dict]:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(base_url.rstrip("/") + path, data=data, method="POST" if body is not None else "GET",
+                                 headers={"content-type": "application/json", "user-agent": f"fairdice-python/{__version__}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8") or "{}")
+        except ValueError:
+            return e.code, {}
+
+
+def _ok(status: int, body: dict) -> dict:
+    if status >= 400:
+        raise RuntimeError(body.get("error") or f"fairdice.ir request failed ({status})")
+    return body
+
+
+def register_commitment(commitment: str, label: Optional[str] = None, base_url: str = DEFAULT_BASE_URL) -> dict:
+    """Timestamp a commitment on the fairdice.ir notary (idempotent)."""
+    return _ok(*_http(base_url, "/api/commitments", {"hash": commitment, "label": label}))
+
+
+def get_beacon(round_: Union[int, str] = "latest", base_url: str = DEFAULT_BASE_URL) -> dict:
+    return _ok(*_http(base_url, f"/api/beacon/{round_}"))
+
+
+def beacon_round_after(iso_time: str) -> int:
+    """First beacon round strictly after an ISO time (round r is due at unix r*60)."""
+    from datetime import datetime
+    ts = datetime.fromisoformat(iso_time.replace("Z", "+00:00")).timestamp()
+    return int(ts // BEACON_ROUND_SECONDS) + 1
+
+
+def wait_for_beacon(round_: int, base_url: str = DEFAULT_BASE_URL, timeout: float = 90, poll: float = 2) -> dict:
+    """Wait until a beacon round is published (due at round*60 s) and return it."""
+    due = round_ * BEACON_ROUND_SECONDS
+    deadline = max(time.time(), due) + timeout
+    while True:
+        if time.time() < due:
+            time.sleep(min(due - time.time() + 0.5, max(0.0, deadline - time.time())))
+        status, body = _http(base_url, f"/api/beacon/{round_}")
+        if status < 400:
+            return body
+        if status != 404:
+            _ok(status, body)
+        if time.time() >= deadline:
+            raise TimeoutError(f"beacon round {round_} was not published in time")
+        time.sleep(poll)
 
 
 PRESETS: Dict[str, Tuple[str, list]] = {
@@ -347,13 +447,21 @@ class FairDice:
 
     def __init__(self, server_seed: Optional[str] = None, client_seed: Optional[str] = None, nonce: int = 0,
                  dice: Optional[str] = None, preset: Optional[str] = None, game: Optional[str] = None,
-                 meta: Optional[dict] = None, base_url: str = DEFAULT_BASE_URL):
+                 meta: Optional[dict] = None, base_url: str = DEFAULT_BASE_URL,
+                 player_seeds: Optional[Sequence[str]] = None, beacon: Optional[Sequence[Any]] = None):
         self.server_seed = (server_seed or secrets.token_hex(32)).lower()
         if not SEED_RE.match(self.server_seed):
             raise ValueError("server_seed must be 64 hex chars")
         self._client_seed = client_seed if client_seed is not None else secrets.token_hex(8)
-        if not 1 <= len(self._client_seed) <= 256:
-            raise ValueError("client_seed must be 1..256 chars")
+        _check_client_seed(self._client_seed)
+        self._players: List[str] = list(player_seeds or [])
+        self._beacon: Optional[List[Any]] = [beacon[0], beacon[1]] if beacon is not None else None
+        self._receipt: Optional[dict] = None
+        if player_seeds is not None or beacon is not None:
+            mixed = mix_client_seed(self._players, self._beacon)
+            if client_seed is not None and client_seed != mixed:
+                raise ValueError("client_seed does not match player_seeds/beacon")
+            self._client_seed = mixed
         self.first_nonce = nonce
         self.commitment = commitment_of(self.server_seed)
         self.game = game
@@ -383,16 +491,36 @@ class FairDice:
     def nonce(self) -> int:
         return self.first_nonce + self._count
 
-    def set_client_seed(self, seed: str) -> "FairDice":
+    @property
+    def player_seeds(self) -> List[str]:
+        return list(self._players)
+
+    @property
+    def beacon(self) -> Optional[dict]:
+        return {"round": self._beacon[0], "output": self._beacon[1]} if self._beacon else None
+
+    def _no_draws(self, what: str) -> None:
         if self._count:
-            raise RuntimeError("set_client_seed() must be called before the first draw")
-        if not 1 <= len(seed) <= 256:
-            raise ValueError("client_seed must be 1..256 chars")
+            raise RuntimeError(f"{what} must be called before the first draw")
+
+    def set_client_seed(self, seed: str) -> "FairDice":
+        """Replace the client seed with a raw value (drops player seeds and beacon)."""
+        self._no_draws("set_client_seed()")
+        _check_client_seed(seed)
+        self._players, self._beacon = [], None
         self._client_seed = seed
         return self
 
     def set_player_seeds(self, seeds: Sequence[str]) -> "FairDice":
-        return self.set_client_seed("|".join(sorted(str(s) for s in seeds))[:256])
+        """Mix the seeds the players' apps sent (after receiving the commitment) into the client seed."""
+        self._no_draws("set_player_seeds()")
+        nxt = [str(x) for x in seeds]
+        self._client_seed = mix_client_seed(nxt, self._beacon)
+        self._players = nxt
+        return self
+
+    def add_player_seed(self, seed: str) -> "FairDice":
+        return self.set_player_seeds(self._players + [seed])
 
     def draw(self, code: str, params: list) -> Any:
         if self._revealed:
@@ -457,7 +585,26 @@ class FairDice:
         if self.meta:
             p["m"] = self.meta
         p["t"] = self.created_at
+        if self._players:
+            p["p"] = list(self._players)
+        if self._beacon:
+            p["b"] = [self._beacon[0], self._beacon[1]]
         return p
+
+    @classmethod
+    def restore(cls, state: dict, dice: Optional[str] = None, preset: Optional[str] = None,
+                base_url: str = DEFAULT_BASE_URL) -> "FairDice":
+        """Resume a session from state() (e.g. after a server restart)."""
+        validate_proof(state)
+        fd = cls(server_seed=state["s"], client_seed=state["c"], nonce=state["n"], dice=dice, preset=preset,
+                 game=state.get("g"), meta=state.get("m"), base_url=base_url,
+                 player_seeds=state.get("p"), beacon=state.get("b"))
+        for code, params, times in state["o"]:
+            for _ in range(times):
+                fd.draw(code, params)
+        if "t" in state:
+            fd.created_at = state["t"]
+        return fd
 
     def reveal(self) -> dict:
         proof = self.state()
@@ -474,3 +621,129 @@ class FairDice:
 
     def commit_url(self) -> str:
         return f"{self.base_url}/c/{self.commitment}"
+
+    # ---------------------------------------------------------------- optional online helpers
+
+    def register(self, label: Optional[str] = None) -> dict:
+        """Timestamp the commitment on fairdice.ir (proves when the seed was locked). Idempotent."""
+        if self._receipt is None:
+            self._receipt = register_commitment(self.commitment, label or self.game, self.base_url)
+        return self._receipt
+
+    def use_beacon(self, round_: Union[int, str] = "next") -> dict:
+        """Mix the first public beacon round after the commitment's timestamp into the client seed.
+
+        Registers the commitment, then waits (up to ~60 s) for that round. Call after
+        set_player_seeds(), before the first draw.
+        """
+        self._no_draws("use_beacon()")
+        receipt = self.register()
+        first = beacon_round_after(receipt["registeredAt"])
+        target = first if round_ == "next" else int(round_)
+        if target < first:
+            raise ValueError(f"beacon round {target} is not after the commitment was registered")
+        b = wait_for_beacon(target, self.base_url)
+        self._no_draws("use_beacon()")
+        self._beacon = [b["round"], b["output"]]
+        self._client_seed = mix_client_seed(self._players, self._beacon)
+        return b
+
+    def short_url(self) -> str:
+        """Reveal and store the proof on fairdice.ir; returns a short link."""
+        token = self.reveal()["token"]
+        return _ok(*_http(self.base_url, "/api/proofs", {"token": token}))["url"]
+
+
+# --------------------------------------------------------------------- player side
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
+        return False
+    return a == b
+
+
+class FairDicePlayer:
+    """The player's side of a match: runs in the game app so the player never sees hashes.
+
+        me = FairDicePlayer()
+        seed = me.join(commitment_from_server)   # send seed back to the server
+        me.saw([3, 5])                           # optional, each result shown
+        check = me.check(proof_url)              # after the match, offline
+        check["ok"]
+    """
+
+    def __init__(self, seed: Optional[str] = None, base_url: str = DEFAULT_BASE_URL):
+        self.seed = seed if seed is not None else secrets.token_hex(16)
+        _check_client_seed(self.seed, "seed")
+        self.base_url = base_url.rstrip("/")
+        self._commitment: Optional[str] = None
+        self._seen: List[List[Any]] = []
+
+    @property
+    def commitment(self) -> Optional[str]:
+        return self._commitment
+
+    def join(self, commitment: str) -> str:
+        c = str(commitment).strip().lower()
+        if not SEED_RE.match(c):
+            raise ValueError("commitment must be 64 hex characters")
+        if self._commitment and self._commitment != c:
+            raise RuntimeError("this FairDicePlayer already joined another match; create a new one per match")
+        self._commitment = c
+        return self.seed
+
+    def saw(self, result: Any, index: Optional[int] = None) -> None:
+        i = index if index is not None else (self._seen[-1][0] + 1 if self._seen else 0)
+        if not _is_int(i) or i < 0:
+            raise ValueError("index must be a non-negative integer")
+        self._seen.append([i, json.loads(json.dumps(result))])
+
+    def check(self, url_or_token: str, complete: bool = False) -> dict:
+        problems: List[str] = []
+        token, result = "", None
+        try:
+            s = url_or_token.strip()
+            m = re.search(r"/v/([A-Za-z0-9_\-+/=]+)", s) or re.search(r"#([A-Za-z0-9_\-+/=]+)$", s)
+            token = m.group(1) if m else s
+            result = verify(token)
+        except Exception as e:  # noqa: BLE001 - any parse failure means "not a valid proof"
+            problems.append(f"not a valid proof: {e}")
+        url = f"{self.base_url}/v/{token}" if token else ""
+        if result is None:
+            return {"ok": False, "commitment_ok": False, "seed_included": False, "draws_ok": None,
+                    "problems": problems, "url": url, "result": None}
+        commitment_ok = self._commitment is not None and result["commitment"] == self._commitment
+        if self._commitment is None:
+            problems.append("join() was never called, so there is no fingerprint to compare with")
+        elif not commitment_ok:
+            problems.append("the revealed seed does not match the fingerprint received before the match")
+        seed_included = self.seed in result["player_seeds"]
+        if not seed_included:
+            problems.append("this player's seed was not mixed into the dice")
+        draws_ok = None
+        if self._seen:
+            draws = result["draws"]
+            draws_ok = all(i < len(draws) and _same(draws[i]["result"], r) for i, r in self._seen)
+            if not draws_ok:
+                problems.append("some results shown in the game differ from the proof")
+        if complete and result["count"] != len(self._seen):
+            draws_ok = False
+            problems.append(f"the proof has {result['count']} draws but the game showed {len(self._seen)}")
+        return {"ok": not problems, "commitment_ok": commitment_ok, "seed_included": seed_included,
+                "draws_ok": draws_ok, "problems": problems, "url": url, "result": result}
+
+    def to_dict(self) -> dict:
+        return {"seed": self.seed, "commitment": self._commitment, "seen": [list(x) for x in self._seen]}
+
+    @classmethod
+    def restore(cls, state: dict, base_url: str = DEFAULT_BASE_URL) -> "FairDicePlayer":
+        p = cls(seed=state["seed"], base_url=base_url)
+        if state.get("commitment"):
+            p.join(state["commitment"])
+        for i, r in state.get("seen", []):
+            p.saw(r, i)
+        return p

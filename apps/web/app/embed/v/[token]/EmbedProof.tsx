@@ -1,6 +1,6 @@
 'use client';
 import { useMemo } from 'react';
-import { verify } from 'fairdice';
+import { verify } from 'fairdice-ir';
 import { useI18n } from '@/components/I18n';
 import { ResultView } from '@/components/Results';
 

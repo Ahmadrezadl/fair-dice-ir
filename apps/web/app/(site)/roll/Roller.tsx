@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Eye, RotateCcw, Sparkles } from 'lucide-react';
-import { FairDice, describeOp, type Draw, type OpCode, type OpParams, type ProofV1 } from 'fairdice';
+import { FairDice, describeOp, type Draw, type OpCode, type OpParams, type ProofV1 } from 'fairdice-ir';
 import { useI18n } from '@/components/I18n';
 import { ResultView } from '@/components/Results';
 import { CopyButton, HashBox } from '@/components/Copy';
