@@ -44,7 +44,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && node --test test/*.test.mjs",
-    "vectors": "node scripts/vectors.mjs"
+    "vectors": "node scripts/vectors.mjs",
+    "prepublishOnly": "node scripts/build.mjs && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
@@ -56,5 +57,8 @@
   "author": "fairdice.ir",
   "bugs": {
     "url": "https://github.com/Ahmadrezadl/fair-dice-ir/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

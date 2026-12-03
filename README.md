@@ -131,7 +131,7 @@ bash /opt/fair-dice-ir/deploy/deploy.sh
 ## Publishing the SDKs
 
 ```sh
-npm run test:sdk && npm publish -w fairdice-ir --access public          # npm: fairdice-ir
+npm publish -w fairdice-ir                                              # npm: fairdice-ir (builds + tests first)
 cd sdk/python && python -m build && python -m twine upload dist/*       # PyPI: fairdice
 cd sdk/csharp/FairDice && dotnet pack -c Release -o out                 # NuGet: FairDice
 dotnet nuget push out/FairDice.*.nupkg -k $NUGET_API_KEY -s https://api.nuget.org/v3/index.json
