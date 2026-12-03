@@ -1,0 +1,23 @@
+{
+  "name": "fair-dice-ir",
+  "private": true,
+  "version": "1.0.0",
+  "description": "fairdice.ir - provably fair, seed-based randomness for online games and lotteries",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:sdk": "npm run build -w fairdice",
+    "test:sdk": "npm run test -w fairdice",
+    "build:web": "npm run build -w @fairdice/web",
+    "build": "npm run build:sdk && npm run build:web",
+    "dev": "npm run dev -w @fairdice/web",
+    "vectors": "node packages/fairdice/scripts/vectors.mjs",
+    "test:python": "python sdk/python/test_fairdice.py",
+    "art": "python tools/optimize_art.py"
+  },
+  "engines": {
+    "node": ">=22.9"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "name": "fairdice",
+  "version": "1.0.0",
+  "description": "Provably fair, seed-based dice, cards and lottery draws for game servers. Offline, zero dependencies, verifiable at fairdice.ir.",
+  "keywords": [
+    "provably fair",
+    "dice",
+    "rng",
+    "random",
+    "backgammon",
+    "cards",
+    "shuffle",
+    "lottery",
+    "commit-reveal",
+    "verifiable"
+  ],
+  "homepage": "https://fairdice.ir/docs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ahmadrezadl/fair-dice-ir.git",
+    "directory": "packages/fairdice"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test test/*.test.mjs",
+    "vectors": "node scripts/vectors.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

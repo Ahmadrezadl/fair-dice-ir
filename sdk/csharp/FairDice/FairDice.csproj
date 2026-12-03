@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <PackageId>FairDice</PackageId>
+    <Version>1.0.0</Version>
+    <Description>Provably fair, seed-based dice, cards and lottery draws (FairDice protocol v1). Verify at https://fairdice.ir</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RootNamespace>FairDiceIR</RootNamespace>
+  </PropertyGroup>
+</Project>

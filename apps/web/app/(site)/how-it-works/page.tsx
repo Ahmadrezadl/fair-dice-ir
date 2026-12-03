@@ -1,0 +1,127 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { FairDice } from 'fairdice';
+import { getDict } from '@/lib/locale';
+import { PageHero } from '@/components/Seal';
+import { Code } from '@/components/CodeTabs';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getDict();
+  return { title: t.how.title, description: t.how.subtitle };
+}
+
+const CONTENT = {
+  en: {
+    steps: [
+      ['how-commit', '1. The seed is locked before the game', 'The game server picks a secret 256-bit seed and publishes only its SHA-256 fingerprint (the commitment). A hash cannot be reversed, so players learn nothing about future rolls, but the server can no longer switch to another seed: any other seed would produce a different fingerprint.'],
+      ['how-play', '2. Players mix in their own randomness', "Each player's device contributes a client seed, or the game uses the next value of the public beacon. Because it arrives after the commitment, the operator could not have searched for a seed that favours anyone."],
+      ['icon-history', '3. Every roll is numbered', 'Roll number k is HMAC-SHA256(server seed, client seed : k). The counter makes every roll unique and ordered: a roll cannot be silently repeated, skipped or replaced, because the proof states exactly how many draws happened and of which kind.'],
+      ['how-reveal', '4. One link proves the whole match', 'When the game ends the seed is revealed inside a link. Your browser recomputes every roll, checks the fingerprint against the one you saw at the start, and shows the statistics. No server, not even ours, has to be trusted.'],
+    ],
+    actorsTitle: 'Who could cheat, and why they cannot',
+    actors: [
+      ['The game operator', 'Committed to the seed before knowing the players\' seeds. Changing it afterwards breaks the hash.'],
+      ['A player', 'Never sees the server seed until the end, so cannot predict the next roll even knowing every client seed.'],
+      ['fairdice.ir', 'Is not involved at all: the SDK runs in the game server and verification runs in your browser. The protocol and test vectors are public.'],
+    ],
+    tokenTitle: 'Anatomy of a proof link',
+    tokenBody: 'The token in https://fairdice.ir/v/... is just base64url-encoded JSON. Here is a real one for three backgammon rolls:',
+    lottoTitle: 'And for lotteries',
+    lottoBody: 'For a draw, the list of entries is published and hashed first. The winners are then computed from a beacon round that is announced in advance but whose value does not exist yet. The beacon itself is fixed a year ahead by a hash chain and mixed with drand, a randomness network run by independent organisations, so nobody can steer the outcome.',
+    cta: 'Try it now',
+  },
+  fa: {
+    steps: [
+      ['how-commit', '۱. سید پیش از بازی قفل می‌شود', 'سرور بازی یک سید محرمانه ۲۵۶ بیتی انتخاب می‌کند و فقط اثر انگشت SHA-256 آن (تعهد) را منتشر می‌کند. هش برگشت‌پذیر نیست، پس بازیکن‌ها چیزی از تاس‌های آینده نمی‌فهمند، اما سرور هم دیگر نمی‌تواند سید را عوض کند: هر سید دیگری اثر انگشت متفاوتی دارد.'],
+      ['how-play', '۲. بازیکن‌ها تصادف خودشان را اضافه می‌کنند', 'دستگاه هر بازیکن یک سید بازیکن می‌فرستد، یا بازی از عدد بعدی فانوس عمومی استفاده می‌کند. چون این سید بعد از تعهد می‌رسد، اپراتور نمی‌توانسته دنبال سیدی به نفع کسی بگردد.'],
+      ['icon-history', '۳. هر تاس شماره دارد', 'تاس شماره k برابر HMAC-SHA256(سید سرور، سید بازیکن : k) است. شمارنده هر تاس را یکتا و مرتب می‌کند: هیچ تاسی را نمی‌شود پنهانی تکرار، حذف یا جایگزین کرد، چون اثبات دقیقاً می‌گوید چند قرعه و از چه نوعی انجام شده.'],
+      ['how-reveal', '۴. یک لینک کل بازی را اثبات می‌کند', 'پایان بازی سید داخل یک لینک افشا می‌شود. مرورگر شما همه تاس‌ها را دوباره حساب می‌کند، اثر انگشت را با چیزی که اول بازی دیدید مقایسه می‌کند و آمار را نشان می‌دهد. لازم نیست به هیچ سروری، حتی سرور ما، اعتماد کنید.'],
+    ],
+    actorsTitle: 'چه کسی می‌توانست تقلب کند و چرا نمی‌تواند',
+    actors: [
+      ['اپراتور بازی', 'پیش از دانستن سید بازیکن‌ها به سید متعهد شده. تغییر آن بعداً هش را خراب می‌کند.'],
+      ['یک بازیکن', 'تا پایان بازی سید سرور را نمی‌بیند، پس حتی با دانستن همه سیدهای بازیکن‌ها نمی‌تواند تاس بعدی را پیش‌بینی کند.'],
+      ['fairdice.ir', 'اصلاً در کار نیست: SDK داخل سرور بازی اجرا می‌شود و بررسی در مرورگر شما. پروتکل و داده‌های آزمون عمومی‌اند.'],
+    ],
+    tokenTitle: 'کالبدشکافی لینک اثبات',
+    tokenBody: 'توکن داخل https://fairdice.ir/v/... فقط یک JSON است که با base64url کد شده. این یک نمونه واقعی برای سه تاس تخته‌نرد است:',
+    lottoTitle: 'و برای قرعه‌کشی‌ها',
+    lottoBody: 'در قرعه‌کشی، ابتدا لیست شرکت‌کننده‌ها منتشر و هش می‌شود. سپس برنده‌ها از دوری از فانوس محاسبه می‌شوند که از قبل اعلام شده اما مقدارش هنوز وجود ندارد. خود فانوس یک سال جلوتر با زنجیره هش تعیین شده و با drand، شبکه تصادفی که سازمان‌های مستقل اداره می‌کنند، ترکیب می‌شود؛ پس هیچ‌کس نمی‌تواند نتیجه را جهت دهد.',
+    cta: 'همین حالا امتحان کنید',
+  },
+};
+
+export default async function HowPage() {
+  const { t, locale } = await getDict();
+  const c = CONTENT[locale];
+  const fd = new FairDice({ serverSeed: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', clientSeed: 'alice|bob', dice: '2d6', game: 'Backgammon' });
+  fd.roll();
+  fd.roll();
+  fd.roll();
+  const r = fd.reveal();
+  return (
+    <>
+      <PageHero eyebrow={t.nav.how} title={t.how.title} lead={t.how.subtitle} art="/art/page-verify.webp" />
+      <section className="section-tight">
+        <div className="container stack" style={{ gap: 20 }}>
+          {c.steps.map(([img, title, body], i) => (
+            <div key={img} className="card card-ornate" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,180px) minmax(0,1fr)', gap: 24, alignItems: 'center' }}>
+              <img src={`/art/${img}.webp`} alt="" width={180} height={180} style={{ borderRadius: 20, maskImage: i === 2 ? undefined : 'radial-gradient(circle, #000 45%, transparent 72%)' }} />
+              <div>
+                <h3 className="h3">{title}</h3>
+                <p className="muted" style={{ margin: 0 }}>
+                  {body}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="section-tight">
+        <div className="container">
+          <h2 className="h2 center">{c.actorsTitle}</h2>
+          <div className="grid grid-3" style={{ marginTop: 24 }}>
+            {c.actors.map(([who, why], i) => (
+              <div key={who} className="card">
+                <img className="feature-icon" src={`/art/${['icon-commit', 'icon-rooms', 'icon-verify'][i]}.webp`} alt="" width={72} height={72} style={{ width: 72, height: 72 }} />
+                <h3>{who}</h3>
+                <p className="muted small">{why}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section className="section-tight">
+        <div className="container container-narrow">
+          <h2 className="h2">{c.tokenTitle}</h2>
+          <p className="muted">{c.tokenBody}</p>
+          <Code lang="js" label="proof" code={JSON.stringify(r.proof, null, 2)} />
+          <div className="btn-row" style={{ marginTop: 16 }}>
+            <Link className="btn btn-primary" href={`/v/${r.token}`}>
+              {t.nav.verify}
+            </Link>
+          </div>
+        </div>
+      </section>
+      <section className="section-tight">
+        <div className="container">
+          <div className="banner lottery-grid">
+            <div>
+              <h2 className="h2">{c.lottoTitle}</h2>
+              <p className="muted">{c.lottoBody}</p>
+              <div className="btn-row">
+                <Link href="/draws" className="btn btn-gold">
+                  {t.home.lotteryCta}
+                </Link>
+                <Link href="/beacon" className="btn btn-ghost">
+                  {t.nav.beacon}
+                </Link>
+              </div>
+            </div>
+            <img src="/art/page-beacon.webp" alt="" width={1200} height={800} loading="lazy" style={{ borderRadius: 24, maskImage: 'radial-gradient(ellipse 70% 70% at 50% 50%, #000 50%, transparent 80%)' }} />
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
