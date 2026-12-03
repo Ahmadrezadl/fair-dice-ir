@@ -4,8 +4,10 @@ Provably fair, seed-based dice, cards and lottery draws for game servers. Zero d
 offline, verifiable by anyone at [fairdice.ir](https://fairdice.ir).
 
 ```sh
-npm i fairdice
+npm i https://fairdice.ir/sdk/fairdice-latest.tgz
 ```
+
+(The `fairdice` name on the npm registry belongs to an unrelated package; install from the URL above.)
 
 ```js
 import { FairDice, verify } from 'fairdice';

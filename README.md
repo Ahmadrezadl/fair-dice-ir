@@ -7,6 +7,10 @@ calls, no latency, works offline. Before the game it shows players a commitment 
 seed). After the game it hands out one link, `https://fairdice.ir/v/<token>`, that replays every draw in
 the player's browser and proves nothing was changed.
 
+```sh
+npm i https://fairdice.ir/sdk/fairdice-latest.tgz
+```
+
 ```js
 import { FairDice } from 'fairdice';
 
@@ -28,7 +32,7 @@ recomputes every value itself.
 
 | Service | What it does |
 |---|---|
-| **SDK** (`npm i fairdice`, Python, C#) | Dice in any notation, coins, ranged ints, floats, card shuffles and deals (52/54/36/32 decks, multi-deck shoes, dominoes), lottery picks, weighted loot tables, roulette, raw bytes. Zero dependencies, identical output in all three languages (checked against [`spec/test-vectors.json`](spec/test-vectors.json)). |
+| **SDK** (JavaScript/TypeScript, Python, C#) | Dice in any notation, coins, ranged ints, floats, card shuffles and deals (52/54/36/32 decks, multi-deck shoes, dominoes), lottery picks, weighted loot tables, roulette, raw bytes. Zero dependencies, identical output in all three languages (checked against [`spec/test-vectors.json`](spec/test-vectors.json)). |
 | **Proof pages** `/v/<token>` | Verifies the commitment, replays every draw, shows statistics. Fully client-side; also embeddable (`/embed/v/<token>`) and available as JSON (`POST /api/verify`). |
 | **Commitment notary** `/c/<hash>` | Register a commitment before the game; fairdice.ir signs a timestamp so the operator can't claim a different seed later. |
 | **Public beacon** `/beacon` | One signed random value per minute from a pre-committed hash chain mixed with [drand](https://drand.love) (League of Entropy). Use it as a client seed nobody, including the operator, could know in advance. |
